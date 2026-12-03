@@ -16,6 +16,7 @@ import {
   suggestPrice,
 } from "@/lib/calculations";
 import { classifyShipment } from "@/lib/tracking";
+import { roasTone } from "@/lib/format";
 import { buildOfferIndex, matchOfferToProduct, parseShopifyOfferId } from "@/lib/offer-id";
 import { resolveDateRange } from "@/lib/date-range";
 import { toCsv } from "@/lib/csv";
@@ -541,5 +542,17 @@ describe("overview date ranges", () => {
       end: "2026-11-20",
       label: "2026-11-10 – 2026-11-20",
     });
+  });
+});
+
+describe("roas tone", () => {
+  it("colors ROAS like Pythago: green above 3, yellow up to 3, red at zero, neutral with no spend", () => {
+    expect(roasTone(null)).toBe("none");
+    expect(roasTone(0)).toBe("bad");
+    expect(roasTone(0.98)).toBe("warn");
+    expect(roasTone(3)).toBe("warn");
+    expect(roasTone(3.0)).toBe("warn");
+    expect(roasTone(3.01)).toBe("good");
+    expect(roasTone(20.55)).toBe("good");
   });
 });

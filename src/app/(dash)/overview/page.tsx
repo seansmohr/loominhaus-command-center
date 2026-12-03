@@ -3,7 +3,7 @@ import { DateRangePicker } from "@/components/date-range-picker";
 import { TrendChart } from "@/components/charts";
 import { getOverview } from "@/lib/queries";
 import { parseDateRangeParams } from "@/lib/date-range";
-import { usd, roasText } from "@/lib/format";
+import { usd, roasText, roasTone } from "@/lib/format";
 import Link from "next/link";
 
 export const dynamic = "force-dynamic";
@@ -51,8 +51,8 @@ export default async function OverviewPage({
                 <Metric label="Orders" value={String(store.totals.orders)} />
                 <Metric label="Ad spend" value={usd(store.totals.adSpend)} />
                 <Metric label="Conversion value" value={usd(store.totals.platformConversionValue)} hint="Google Ads" />
-                <Metric label="Blended ROAS" value={roasText(store.totals.roas)} hint="Revenue / spend" />
-                <Metric label="Platform ROAS" value={roasText(store.totals.platformRoas)} hint="Conversion value / spend" />
+                <Metric label="Blended ROAS" value={roasText(store.totals.roas)} hint="Revenue / spend" tone={roasTone(store.totals.roas)} />
+                <Metric label="Platform ROAS" value={roasText(store.totals.platformRoas)} hint="Conversion value / spend" tone={roasTone(store.totals.platformRoas)} />
                 <Metric label="Profit" value={usd(store.totals.profit)} />
               </div>
               <div className="mt-4">

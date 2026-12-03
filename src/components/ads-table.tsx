@@ -226,7 +226,7 @@ function Sortable({ label }: { label: string }) {
 function WindowCells({ window }: { window: Window }) {
   return (
     <>
-      <td className="px-2 text-right"><RoasCell value={window.roas} /></td>
+      <td className="p-0 text-right align-middle"><RoasCell value={window.roas} /></td>
       <td className="px-2 text-right font-mono">{usd(window.spend)}</td>
       <td className="px-2 text-right font-mono">{usd(window.conversionValue)}</td>
       <td className="px-2 text-right font-mono">{window.impressions.toLocaleString("en-US")}</td>

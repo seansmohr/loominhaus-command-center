@@ -60,9 +60,8 @@ export function dateTime(value: Date | string): string {
 export type RoasTone = "bad" | "warn" | "ok" | "good" | "none";
 
 export function roasTone(value: number | null): RoasTone {
-  if (value == null) return "none";
-  if (value < 1) return "bad";
-  if (value < 2) return "warn";
-  if (value < 3) return "ok";
+  if (value == null || !Number.isFinite(value)) return "none";
+  if (value <= 0) return "bad";
+  if (value <= 3) return "warn";
   return "good";
 }

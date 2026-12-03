@@ -4,14 +4,14 @@ import { usd, pct, roasText, roasTone, type RoasTone } from "@/lib/format";
 export function DemoBanner({ visibility }: { visibility: string }) {
   if (visibility === "demo") {
     return (
-      <div className="mb-4 rounded-lg border border-sky-300/40 bg-sky-400/15 px-3 py-2 text-sm text-sky-50">
+      <div className="mb-4 rounded-lg border border-sky-300 bg-sky-50 px-3 py-2 text-sm text-sky-950">
         Demo mode is on. These snapshots are seeded for LoominHaus so the desk is usable. They are not live Shopify or Google Ads numbers.
       </div>
     );
   }
   if (visibility === "blocked") {
     return (
-      <div className="mb-4 rounded-lg border border-red-300/40 bg-red-400/15 px-3 py-2 text-sm text-red-50">
+      <div className="mb-4 rounded-lg border border-red-300 bg-red-50 px-3 py-2 text-sm text-red-900">
         Demo snapshots are in the database, and DEMO_MODE is off, so the numbers stay hidden. Turn demo mode on, or clear the snapshots in Admin and connect the live credentials.
       </div>
     );
@@ -28,27 +28,29 @@ export function NotConnected({ title, detail }: { title: string; detail: string 
   );
 }
 
-export function Metric({ label, value, hint }: { label: string; value: string; hint?: string }) {
+export function Metric({ label, value, hint, tone }: { label: string; value: string; hint?: string; tone?: RoasTone }) {
   return (
-    <div className="rounded-xl bg-card px-4 py-3 ring-1 ring-foreground/10">
+    <div className="rounded-xl bg-card px-4 py-3 ring-1 ring-border">
       <p className="text-[11px] tracking-wide text-muted-foreground uppercase">{label}</p>
-      <p className="mt-1 font-mono text-lg leading-none font-medium tabular-nums tracking-tight">{value}</p>
+      <p className={`mt-1 inline-block rounded-sm px-1.5 py-0.5 font-mono text-lg leading-none font-medium tabular-nums tracking-tight ${tone ? TONE[tone] : ""}`}>{value}</p>
       {hint ? <p className="mt-1 text-xs text-muted-foreground">{hint}</p> : null}
     </div>
   );
 }
 
 const TONE: Record<RoasTone, string> = {
-  bad: "bg-red-500/20 text-red-200",
-  warn: "bg-amber-500/20 text-amber-100",
-  ok: "bg-lime-500/15 text-lime-100",
-  good: "bg-emerald-500/20 text-emerald-100",
-  none: "bg-muted text-muted-foreground",
+  bad: "bg-red-100 text-red-800",
+  warn: "bg-amber-100 text-amber-900",
+  ok: "bg-amber-100 text-amber-900",
+  good: "bg-emerald-100 text-emerald-800",
+  none: "bg-transparent text-muted-foreground",
 };
+
+export { TONE };
 
 export function RoasCell({ value }: { value: number | null }) {
   return (
-    <span className={`inline-flex min-w-12 justify-end rounded px-1.5 py-0.5 font-mono text-xs tabular-nums ${TONE[roasTone(value)]}`}>
+    <span className={`inline-flex min-w-14 w-full justify-end rounded-sm px-2 py-1 font-mono text-xs tabular-nums ${TONE[roasTone(value)]}`}>
       {roasText(value)}
     </span>
   );

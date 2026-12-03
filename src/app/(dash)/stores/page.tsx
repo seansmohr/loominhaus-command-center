@@ -1,7 +1,7 @@
-import { DemoBanner, Metric, PageIntro } from "@/components/blocks";
+import { DemoBanner, Metric, PageIntro, RoasCell } from "@/components/blocks";
 import { TrendChart } from "@/components/charts";
 import { getStoreDetail } from "@/lib/queries";
-import { usd, roasText } from "@/lib/format";
+import { usd, roasText, roasTone } from "@/lib/format";
 import { integrationSummary } from "@/lib/queries";
 
 export const dynamic = "force-dynamic";
@@ -28,7 +28,7 @@ export default async function StoresPage() {
               <Metric label="Active products" value={String(store.activeCount)} hint={`${store.productCount} total`} />
               <Metric label="Orders in view" value={String(store.orderCount)} hint={`${store.fulfilled} fulfilled`} />
               <Metric label="Open issues" value={String(store.openIssues)} />
-              <Metric label="Top ROAS" value={roasText(store.top[0]?.roas ?? null)} hint={store.top[0]?.title} />
+              <Metric label="Top ROAS" value={roasText(store.top[0]?.roas ?? null)} hint={store.top[0]?.title} tone={roasTone(store.top[0]?.roas ?? null)} />
             </div>
             <div className="mt-4">
               <TrendChart data={store.days} lines={[{ key: "revenue", name: "Revenue", color: "#60a5fa" }]} />
@@ -37,7 +37,7 @@ export default async function StoresPage() {
               {store.top.map((row) => (
                 <li key={row.title} className="flex justify-between gap-3">
                   <span>{row.title}</span>
-                  <span className="font-mono text-muted-foreground">{usd(row.cv)} · {roasText(row.roas)}</span>
+                  <span className="flex items-center gap-2 font-mono text-muted-foreground">{usd(row.cv)} · <RoasCell value={row.roas} /></span>
                 </li>
               ))}
             </ul>
