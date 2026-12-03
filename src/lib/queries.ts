@@ -26,6 +26,7 @@ import { botEnvNames } from "@/lib/bots";
 import { daysInRange, resolveDateRange } from "@/lib/date-range";
 import { isOpenCsStatus } from "@/lib/cs-rundown";
 import { netRevenueByProduct } from "@/lib/net-revenue";
+import { buildFulfilzOrderCogs } from "@/lib/fulfilz-import";
 
 export type Visibility = "demo" | "live" | "blocked";
 
@@ -527,12 +528,41 @@ export async function getCogs() {
         variantId: proposal.variantId,
       })),
   );
-  const fulfilzStatus = await getFulfilzStatus(data.stores[0]?.id);
+  const store = data.stores[0];
+  const fulfilzStatus = await getFulfilzStatus(store?.id);
+  const fulfilzRows = store
+    ? await prisma.fulfilzOrder.findMany({ where: { storeId: store.id } })
+    : [];
+  const orderCogs = store
+    ? buildFulfilzOrderCogs(
+        store.orders.map((order) => ({
+          id: order.id,
+          name: order.name,
+          lines: order.lines.map((line) => ({
+            title: line.title,
+            sku: line.sku,
+            price: num(line.price),
+            quantity: line.quantity,
+            refunded: num(line.refunded),
+          })),
+        })),
+        fulfilzRows.map((row) => ({
+          fulfilzOrderId: row.fulfilzOrderId,
+          shopifyOrderName: row.shopifyOrderName,
+          productCost: num(row.productCost),
+          shippingCost: num(row.shippingCost),
+          otherFees: num(row.otherFees),
+          total: num(row.total),
+        })),
+        data.settings.cogs.maxPercent,
+      )
+    : [];
   return {
     visibility: data.visibility,
     maxPercent: data.settings.cogs.maxPercent,
     fulfilz: integrationSummary().fulfilz || fulfilzStatus != null,
     fulfilzStatus,
+    orderCogs,
     variants,
     proposals,
   };

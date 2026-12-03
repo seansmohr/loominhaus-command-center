@@ -353,7 +353,7 @@ async function syncShopify(storeId: string): Promise<SyncNote> {
   };
 }
 
-async function rebuildDailyFromOrders(storeId: string) {
+export async function rebuildDailyFromOrders(storeId: string) {
   const store = await prisma.store.findUnique({ where: { id: storeId } });
   const timeZone = store?.timezone || "America/Los_Angeles";
   const today = storeToday(timeZone);

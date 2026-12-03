@@ -18,7 +18,7 @@ import {
 import { classifyShipment } from "@/lib/tracking";
 import { roasTone, usdShort } from "@/lib/format";
 import { lineNetRevenue, netRevenueByProduct, orderNetRevenue } from "@/lib/net-revenue";
-import { allocateLandedCost, isCogsFlagged, landedCostOf, linePaidAmount, normalizeOrderName } from "@/lib/fulfilz-import";
+import { allocateLandedCost, buildFulfilzOrderCogs, groupLandedByShopifyOrder, isCogsFlagged, landedCostOf, linePaidAmount, normalizeOrderName, weightedUnitLanded } from "@/lib/fulfilz-import";
 import { isOpenCsStatus, normalizeCsItemType, parseRundownDate } from "@/lib/cs-rundown";
 import { buildOfferIndex, matchOfferToProduct, parseShopifyOfferId } from "@/lib/offer-id";
 import { resolveDateRange } from "@/lib/date-range";
@@ -615,6 +615,44 @@ describe("Fulfilz landed cost allocation", () => {
     expect(isCogsFlagged(40, 80, 35)).toBe(true);
     expect(isCogsFlagged(20, 80, 35)).toBe(false);
     expect(linePaidAmount({ price: 38.99, quantity: 1, refunded: 38.99 })).toBe(0);
+  });
+
+  it("sums Fulfilz splits for the same Shopify order before allocating unit cost", () => {
+    const splits = [
+      { fulfilzOrderId: "DS202612030031-1", shopifyOrderName: "12241008", productCost: 35.17, shippingCost: 61.44, otherFees: 0 },
+      { fulfilzOrderId: "DS202612030031-2", shopifyOrderName: "#12241008", productCost: 35.17, shippingCost: 61.44, otherFees: 0 },
+      { fulfilzOrderId: "DS202611291494-1", shopifyOrderName: "12241005", productCost: 35.17, shippingCost: 66.58, otherFees: 0 },
+      { fulfilzOrderId: "DS202611291494-2", shopifyOrderName: "12241005", productCost: 35.17, shippingCost: 66.58, otherFees: 0 },
+      { fulfilzOrderId: "DS202611290545", shopifyOrderName: "12241004", productCost: 9.9, shippingCost: 28.36, otherFees: 0 },
+    ];
+    const grouped = groupLandedByShopifyOrder(splits);
+    expect(grouped.get("#12241008")?.landed).toBe(193.22);
+    expect(grouped.get("#12241005")?.landed).toBe(203.5);
+    expect(grouped.get("#12241004")?.landed).toBe(38.26);
+
+    const [dani] = allocateLandedCost(193.22, [{ sku: "SKUWALL0820", price: 312.495, quantity: 2, refunded: 0 }]);
+    expect(dani.unitCogs).toBe(96.61);
+    expect(weightedUnitLanded([{ quantity: 2, unitCogs: 96.61 }, { quantity: 2, unitCogs: 101.75 }])).toBe(99.18);
+
+    const rows = buildFulfilzOrderCogs(
+      [
+        { id: "a", name: "#12241008", lines: [{ title: "Dani", sku: "SKUWALL0820", price: 312.495, quantity: 2, refunded: 0 }] },
+        { id: "b", name: "#12241005", lines: [{ title: "Dani", sku: "SKUWALL0820", price: 203.495, quantity: 2, refunded: 0 }] },
+        { id: "c", name: "#12241004", lines: [{ title: "Vivienne", sku: "VIV", price: 31.99, quantity: 1, refunded: 0 }] },
+      ],
+      splits,
+      35,
+    );
+    const byName = Object.fromEntries(rows.map((row) => [row.orderName, row]));
+    expect(byName["#12241008"].cogsPercent).toBeCloseTo(30.915, 2);
+    expect(byName["#12241008"].flagged).toBe(false);
+    expect(byName["#12241008"].unitLanded).toBe(96.61);
+    expect(byName["#12241005"].cogsPercent).toBeCloseTo(50.001, 2);
+    expect(byName["#12241005"].flagged).toBe(true);
+    expect(byName["#12241005"].suggestedPrice).toBe(290.99);
+    expect(byName["#12241004"].cogsPercent).toBeCloseTo(119.6, 1);
+    expect(byName["#12241004"].flagged).toBe(true);
+    expect(byName["#12241004"].suggestedPrice).toBe(109.99);
   });
 });
 

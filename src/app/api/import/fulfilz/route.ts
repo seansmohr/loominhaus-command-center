@@ -1,7 +1,8 @@
 import { prisma } from "@/lib/db";
 import { authorizeImport } from "@/lib/import-auth";
-import { applyFulfilzCostsToOrder, normalizeOrderName, landedCostOf } from "@/lib/fulfilz-import";
+import { landedCostOf, normalizeOrderName, reapplyAllFulfilzCosts } from "@/lib/fulfilz-import";
 import { getSettings } from "@/lib/queries";
+import { rebuildDailyFromOrders } from "@/lib/sync";
 import { num } from "@/lib/format";
 
 type Body = {
@@ -51,16 +52,24 @@ export async function POST(request: Request) {
     if (!row?.fulfilzOrderId || !String(row.fulfilzOrderId).trim()) {
       return Response.json({ error: `orders[${index}].fulfilzOrderId is required.` }, { status: 400 });
     }
+    if (row.createdAt) {
+      const created = new Date(row.createdAt);
+      if (Number.isNaN(created.getTime())) {
+        return Response.json({ error: `createdAt for ${row.fulfilzOrderId} is not a valid timestamp.` }, { status: 400 });
+      }
+    }
   }
 
-  const snapshot = await prisma.fulfilzSnapshot.create({
-    data: { storeId: store.id, capturedAt, balance: Number(body.balance) },
+  const existingSnapshot = await prisma.fulfilzSnapshot.findUnique({
+    where: { storeId_capturedAt: { storeId: store.id, capturedAt } },
+  });
+  const snapshot = await prisma.fulfilzSnapshot.upsert({
+    where: { storeId_capturedAt: { storeId: store.id, capturedAt } },
+    create: { storeId: store.id, capturedAt, balance: Number(body.balance) },
+    update: { balance: Number(body.balance) },
   });
 
-  const settings = await getSettings();
-  const maxPercent = settings.cogs.maxPercent;
-  const imported: Record<string, unknown>[] = [];
-
+  const imported: { id: string; fulfilzOrderId: string; shopifyOrderName: string | null }[] = [];
   for (const row of orders) {
     const fulfilzOrderId = String(row.fulfilzOrderId).trim();
     const shopifyOrderName = normalizeOrderName(row.shopifyOrderName) || null;
@@ -69,15 +78,6 @@ export async function POST(request: Request) {
     const otherFees = money(row.otherFees);
     const total = money(row.total) || landedCostOf({ productCost, shippingCost, otherFees, total: money(row.total) });
     const fulfilzCreatedAt = row.createdAt ? new Date(row.createdAt) : null;
-    if (fulfilzCreatedAt && Number.isNaN(fulfilzCreatedAt.getTime())) {
-      return Response.json({ error: `createdAt for ${fulfilzOrderId} is not a valid timestamp.` }, { status: 400 });
-    }
-
-    const applied = await applyFulfilzCostsToOrder(
-      store.id,
-      { shopifyOrderName, productCost, shippingCost, otherFees, total },
-      maxPercent,
-    );
 
     const record = await prisma.fulfilzOrder.upsert({
       where: { storeId_fulfilzOrderId: { storeId: store.id, fulfilzOrderId } },
@@ -85,7 +85,6 @@ export async function POST(request: Request) {
         storeId: store.id,
         fulfilzOrderId,
         shopifyOrderName,
-        orderId: applied.orderId,
         status: String(row.status ?? "").trim() || "unknown",
         productCost,
         shippingCost,
@@ -97,7 +96,6 @@ export async function POST(request: Request) {
       },
       update: {
         shopifyOrderName,
-        orderId: applied.orderId,
         status: String(row.status ?? "").trim() || "unknown",
         productCost,
         shippingCost,
@@ -108,41 +106,46 @@ export async function POST(request: Request) {
         capturedAt,
       },
     });
-
-    imported.push({
-      id: record.id,
-      fulfilzOrderId,
-      shopifyOrderName,
-      matched: applied.matched,
-      orderName: applied.orderName,
-      landed: applied.landed,
-      paid: applied.paid,
-      cogsPercent: applied.cogsPercent,
-      flagged: applied.flagged,
-      suggestedPrice: applied.suggestedPrice,
-      linesUpdated: applied.linesUpdated,
-      variantsUpdated: applied.variantsUpdated,
-    });
+    imported.push({ id: record.id, fulfilzOrderId, shopifyOrderName });
   }
 
-  await prisma.syncRun.create({
-    data: {
-      storeId: store.id,
-      source: "fulfilz",
-      status: "success",
-      message: `Imported ${imported.length} Fulfilz order${imported.length === 1 ? "" : "s"}. Balance ${Number(body.balance).toFixed(2)}.`,
-      startedAt: capturedAt,
-      finishedAt: new Date(),
-    },
+  const settings = await getSettings();
+  const applied = await reapplyAllFulfilzCosts(store.id, settings.cogs.maxPercent);
+  await rebuildDailyFromOrders(store.id);
+
+  const message = `Imported ${imported.length} Fulfilz order${imported.length === 1 ? "" : "s"} as ${applied.orders.length} Shopify order${applied.orders.length === 1 ? "" : "s"}. Balance ${Number(body.balance).toFixed(2)}.`;
+  const existingRun = await prisma.syncRun.findFirst({
+    where: { storeId: store.id, source: "fulfilz", startedAt: capturedAt },
+    orderBy: { finishedAt: "desc" },
   });
+  if (existingRun) {
+    await prisma.syncRun.update({
+      where: { id: existingRun.id },
+      data: { status: "success", message, finishedAt: new Date() },
+    });
+  } else {
+    await prisma.syncRun.create({
+      data: {
+        storeId: store.id,
+        source: "fulfilz",
+        status: "success",
+        message,
+        startedAt: capturedAt,
+        finishedAt: new Date(),
+      },
+    });
+  }
 
   return Response.json({
     ok: true,
     snapshotId: snapshot.id,
+    snapshotReused: Boolean(existingSnapshot),
     capturedAt: capturedAt.toISOString(),
     balance: num(body.balance),
     imported,
-    unmatched: imported.filter((row) => !row.matched).map((row) => row.fulfilzOrderId),
+    orders: applied.orders,
+    variantsUpdated: applied.variantsUpdated,
+    unmatched: applied.orders.filter((row) => !row.matched).map((row) => row.orderName),
   });
 }
 

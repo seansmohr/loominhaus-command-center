@@ -14,6 +14,29 @@ export type FulfilzOrderInput = {
   createdAt?: string | null;
 };
 
+export type FulfilzCostParts = {
+  shopifyOrderName?: string | null;
+  productCost: number;
+  shippingCost: number;
+  otherFees: number;
+  total?: number;
+};
+
+export type FulfilzOrderCogsRow = {
+  orderId: string | null;
+  orderName: string;
+  titles: string;
+  quantity: number;
+  paid: number;
+  landed: number;
+  unitLanded: number | null;
+  cogsPercent: number | null;
+  flagged: boolean;
+  suggestedPrice: number | null;
+  fulfilzOrderIds: string[];
+  fulfilzCount: number;
+};
+
 export function normalizeOrderName(name: string | null | undefined): string {
   const trimmed = (name ?? "").trim();
   if (!trimmed) return "";
@@ -38,6 +61,12 @@ export function linePaidAmount(line: { price: number; quantity: number; refunded
   return Math.max(0, round2(line.price * line.quantity - (line.refunded ?? 0)));
 }
 
+/**
+ * Split a Shopify order's total landed cost across its lines.
+ * A single product (one SKU, or a $0-paid order) is split by quantity so two
+ * units of Dani each get the same unit cost. Several products share the cost
+ * in proportion to what the customer paid for each line.
+ */
 export function allocateLandedCost(
   landed: number,
   lines: { id?: string; sku: string; price: number; quantity: number; refunded?: number }[],
@@ -49,10 +78,12 @@ export function allocateLandedCost(
     paid: linePaidAmount(line),
   }));
   const paidTotal = round2(prepared.reduce((sum, line) => sum + line.paid, 0));
+  const skuCount = new Set(prepared.map((line) => line.sku).filter(Boolean)).size;
   if (landed <= 0 || prepared.length === 0) {
     return prepared.map((line) => ({ ...line, unitCogs: 0, share: 0 }));
   }
-  if (paidTotal <= 0) {
+  const useQuantity = skuCount <= 1 || paidTotal <= 0;
+  if (useQuantity) {
     const withQty = prepared.filter((line) => line.quantity > 0);
     const qtyTotal = withQty.reduce((sum, line) => sum + line.quantity, 0);
     return prepared.map((line) => {
@@ -73,9 +104,84 @@ export function isCogsFlagged(landed: number, paid: number, maxPercent = 35): bo
   return percent != null && percent > maxPercent;
 }
 
-export async function applyFulfilzCostsToOrder(
+/** Quantity-weighted average of per-unit landed costs. This is the mix Profit uses when it sums line COGS. */
+export function weightedUnitLanded(lines: { quantity: number; unitCogs: number }[]): number | null {
+  const qty = lines.reduce((sum, line) => sum + line.quantity, 0);
+  if (qty <= 0) return null;
+  return round2(lines.reduce((sum, line) => sum + line.unitCogs * line.quantity, 0) / qty);
+}
+
+export function groupLandedByShopifyOrder(
+  rows: (FulfilzCostParts & { fulfilzOrderId?: string })[],
+): Map<string, { landed: number; fulfilzOrderIds: string[]; count: number }> {
+  const groups = new Map<string, { landed: number; fulfilzOrderIds: string[]; count: number }>();
+  for (const row of rows) {
+    const name = normalizeOrderName(row.shopifyOrderName);
+    if (!name) continue;
+    const current = groups.get(name) ?? { landed: 0, fulfilzOrderIds: [], count: 0 };
+    current.landed = round2(current.landed + landedCostOf(row));
+    if (row.fulfilzOrderId) current.fulfilzOrderIds.push(row.fulfilzOrderId);
+    current.count += 1;
+    groups.set(name, current);
+  }
+  return groups;
+}
+
+export function buildFulfilzOrderCogs(
+  shopifyOrders: {
+    id: string;
+    name: string;
+    lines: { title: string; sku: string; price: number; quantity: number; refunded?: number }[];
+  }[],
+  fulfilzRows: (FulfilzCostParts & { fulfilzOrderId: string })[],
+  maxPercent = 35,
+): FulfilzOrderCogsRow[] {
+  const ordersByName = new Map<string, (typeof shopifyOrders)[number]>();
+  for (const order of shopifyOrders) {
+    const name = normalizeOrderName(order.name);
+    if (name) ordersByName.set(name.toLowerCase(), order);
+  }
+  const groups = groupLandedByShopifyOrder(fulfilzRows);
+  const rows: FulfilzOrderCogsRow[] = [];
+  for (const [name, group] of groups) {
+    const order = ordersByName.get(name.toLowerCase()) ?? null;
+    const lines = order
+      ? order.lines.map((line) => ({
+          sku: line.sku,
+          title: line.title,
+          price: line.price,
+          quantity: line.quantity,
+          refunded: line.refunded,
+        }))
+      : [];
+    const allocations = allocateLandedCost(group.landed, lines);
+    const paid = round2(allocations.reduce((sum, line) => sum + line.paid, 0));
+    const quantity = lines.reduce((sum, line) => sum + line.quantity, 0);
+    const unitLanded = quantity > 0 ? round2(group.landed / quantity) : weightedUnitLanded(allocations);
+    const percent = paid > 0 ? cogsPercent(group.landed, paid) : null;
+    const flagged = isCogsFlagged(group.landed, paid, maxPercent);
+    rows.push({
+      orderId: order?.id ?? null,
+      orderName: order?.name ?? name,
+      titles: [...new Set(lines.map((line) => line.title).filter(Boolean))].join(", "),
+      quantity,
+      paid,
+      landed: group.landed,
+      unitLanded,
+      cogsPercent: percent,
+      flagged,
+      suggestedPrice: flagged && unitLanded != null ? suggestPrice(unitLanded, maxPercent) : null,
+      fulfilzOrderIds: group.fulfilzOrderIds,
+      fulfilzCount: group.count,
+    });
+  }
+  return rows.sort((a, b) => Number(b.flagged) - Number(a.flagged) || a.orderName.localeCompare(b.orderName));
+}
+
+export async function applyGroupedFulfilzCostsToOrder(
   storeId: string,
-  fulfilz: { shopifyOrderName?: string | null; productCost: number; shippingCost: number; otherFees: number; total: number },
+  shopifyOrderName: string,
+  landed: number,
   maxPercent = 35,
 ): Promise<{
   matched: boolean;
@@ -83,14 +189,13 @@ export async function applyFulfilzCostsToOrder(
   orderName: string | null;
   paid: number;
   landed: number;
+  unitLanded: number | null;
   cogsPercent: number | null;
   flagged: boolean;
   suggestedPrice: number | null;
   linesUpdated: number;
-  variantsUpdated: number;
 }> {
-  const name = normalizeOrderName(fulfilz.shopifyOrderName);
-  const landed = landedCostOf(fulfilz);
+  const name = normalizeOrderName(shopifyOrderName);
   if (!name) {
     return {
       matched: false,
@@ -98,11 +203,11 @@ export async function applyFulfilzCostsToOrder(
       orderName: null,
       paid: 0,
       landed,
+      unitLanded: null,
       cogsPercent: null,
       flagged: false,
       suggestedPrice: null,
       linesUpdated: 0,
-      variantsUpdated: 0,
     };
   }
   const orders = await prisma.order.findMany({
@@ -117,11 +222,11 @@ export async function applyFulfilzCostsToOrder(
       orderName: name,
       paid: 0,
       landed,
+      unitLanded: null,
       cogsPercent: null,
       flagged: false,
       suggestedPrice: null,
       linesUpdated: 0,
-      variantsUpdated: 0,
     };
   }
   const allocations = allocateLandedCost(
@@ -135,10 +240,11 @@ export async function applyFulfilzCostsToOrder(
     })),
   );
   const paid = round2(allocations.reduce((sum, line) => sum + line.paid, 0));
+  const quantity = order.lines.reduce((sum, line) => sum + line.quantity, 0);
+  const unitLanded = quantity > 0 ? round2(landed / quantity) : null;
   const percent = paid > 0 ? cogsPercent(landed, paid) : null;
   const flagged = isCogsFlagged(landed, paid, maxPercent);
   let linesUpdated = 0;
-  let variantsUpdated = 0;
   for (const allocation of allocations) {
     if (!allocation.lineId) continue;
     await prisma.orderLine.update({
@@ -146,12 +252,6 @@ export async function applyFulfilzCostsToOrder(
       data: { cogs: allocation.unitCogs },
     });
     linesUpdated += 1;
-    if (!allocation.sku) continue;
-    const result = await prisma.variant.updateMany({
-      where: { sku: allocation.sku, product: { storeId } },
-      data: { landedCost: allocation.unitCogs, costSource: "fulfilz" },
-    });
-    variantsUpdated += result.count;
   }
   return {
     matched: true,
@@ -159,33 +259,73 @@ export async function applyFulfilzCostsToOrder(
     orderName: order.name,
     paid,
     landed,
+    unitLanded,
     cogsPercent: percent,
     flagged,
-    suggestedPrice: flagged ? suggestPrice(landed, maxPercent) : null,
+    suggestedPrice: flagged && unitLanded != null ? suggestPrice(unitLanded, maxPercent) : null,
     linesUpdated,
-    variantsUpdated,
   };
+}
+
+/** Set each variant's catalog landed cost to the quantity-weighted average of Fulfilz-backed order lines. */
+export async function refreshVariantLandedCosts(storeId: string) {
+  const linked = await prisma.fulfilzOrder.findMany({
+    where: { storeId, orderId: { not: null } },
+    select: { orderId: true },
+  });
+  const orderIds = [...new Set(linked.map((row) => row.orderId).filter((id): id is string => Boolean(id)))];
+  if (orderIds.length === 0) return 0;
+  const lines = await prisma.orderLine.findMany({
+    where: { orderId: { in: orderIds } },
+    select: { sku: true, quantity: true, cogs: true },
+  });
+  const bySku = new Map<string, { quantity: number; unitCogs: number }[]>();
+  for (const line of lines) {
+    if (!line.sku || num(line.cogs) <= 0 || line.quantity <= 0) continue;
+    const current = bySku.get(line.sku) ?? [];
+    current.push({ quantity: line.quantity, unitCogs: num(line.cogs) });
+    bySku.set(line.sku, current);
+  }
+  let variantsUpdated = 0;
+  for (const [sku, skuLines] of bySku) {
+    const unit = weightedUnitLanded(skuLines);
+    if (unit == null) continue;
+    const result = await prisma.variant.updateMany({
+      where: { sku, product: { storeId } },
+      data: { landedCost: unit, costSource: "fulfilz" },
+    });
+    variantsUpdated += result.count;
+  }
+  return variantsUpdated;
 }
 
 export async function reapplyAllFulfilzCosts(storeId: string, maxPercent = 35) {
   const rows = await prisma.fulfilzOrder.findMany({ where: { storeId } });
-  const results = [];
+  const groups = groupLandedByShopifyOrder(
+    rows.map((row) => ({
+      fulfilzOrderId: row.fulfilzOrderId,
+      shopifyOrderName: row.shopifyOrderName,
+      productCost: num(row.productCost),
+      shippingCost: num(row.shippingCost),
+      otherFees: num(row.otherFees),
+      total: num(row.total),
+    })),
+  );
+  const idGroups = new Map<string, string[]>();
   for (const row of rows) {
-    const applied = await applyFulfilzCostsToOrder(
-      storeId,
-      {
-        shopifyOrderName: row.shopifyOrderName,
-        productCost: num(row.productCost),
-        shippingCost: num(row.shippingCost),
-        otherFees: num(row.otherFees),
-        total: num(row.total),
-      },
-      maxPercent,
-    );
-    if (applied.orderId && applied.orderId !== row.orderId) {
-      await prisma.fulfilzOrder.update({ where: { id: row.id }, data: { orderId: applied.orderId } });
-    }
-    results.push(applied);
+    const name = normalizeOrderName(row.shopifyOrderName);
+    if (!name) continue;
+    idGroups.set(name, [...(idGroups.get(name) ?? []), row.id]);
   }
-  return results;
+  const results = [];
+  for (const [name, group] of groups) {
+    const applied = await applyGroupedFulfilzCostsToOrder(storeId, name, group.landed, maxPercent);
+    const ids = idGroups.get(name) ?? [];
+    if (applied.orderId && ids.length) {
+      await prisma.fulfilzOrder.updateMany({ where: { id: { in: ids } }, data: { orderId: applied.orderId } });
+    }
+    results.push({ ...applied, fulfilzOrderIds: group.fulfilzOrderIds, fulfilzCount: group.count });
+  }
+  const variantsUpdated = await refreshVariantLandedCosts(storeId);
+  return { orders: results, variantsUpdated };
 }

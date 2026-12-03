@@ -321,7 +321,7 @@ model FulfilzSnapshot {
   createdAt  DateTime @default(now())
   store      Store    @relation(fields: [storeId], references: [id], onDelete: Cascade)
 
-  @@index([storeId, capturedAt])
+  @@unique([storeId, capturedAt])
 }
 
 model FulfilzOrder {

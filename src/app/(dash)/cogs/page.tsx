@@ -11,13 +11,40 @@ export default async function CogsPage() {
     <div>
       <PageIntro
         title="COGS"
-        lede={`Landed cost by variant. Anything over ${data.maxPercent}% of the sale price gets a suggested price. Shopify is updated only after you approve. ${data.fulfilzStatus ? `Fulfilz balance ${usd(data.fulfilzStatus.balance)} · last Fulfilz sync ${dateTime(data.fulfilzStatus.capturedAt)} PT.` : data.fulfilz ? "Fulfilz API is configured." : "No Fulfilz import yet — use manual entry or CSV as a backup."}`}
+        lede={`Landed cost by Fulfilz order and by variant. Order COGS is the sum of every Fulfilz split for that Shopify order, divided by what the customer paid. Variant landed cost is the quantity-weighted average of those per-unit costs. Anything over ${data.maxPercent}% gets a suggested price. Shopify is updated only after you approve. ${data.fulfilzStatus ? `Fulfilz balance ${usd(data.fulfilzStatus.balance)} · last Fulfilz sync ${dateTime(data.fulfilzStatus.capturedAt)} PT.` : data.fulfilz ? "Fulfilz API is configured." : "No Fulfilz import yet — use manual entry or CSV as a backup."}`}
       />
       <DemoBanner visibility={data.visibility} />
       <div className="mb-4 max-w-xl">
         <p className="mb-2 text-xs text-muted-foreground">Manual entry and CSV import still work as a backup if Fulfilz has not sent a cost yet.</p>
         <CsvImport />
       </div>
+      {data.orderCogs.length > 0 ? (
+        <div className="mb-8 overflow-auto rounded-xl ring-1 ring-foreground/10">
+          <table className="w-full text-sm">
+            <thead className="text-xs text-muted-foreground">
+              <tr>
+                {["Shopify order", "Products", "Qty", "Paid", "Landed", "Unit", "COGS", "Suggested"].map((label) => (
+                  <th key={label} className="px-2 py-2 text-left">{label}</th>
+                ))}
+              </tr>
+            </thead>
+            <tbody>
+              {data.orderCogs.map((row) => (
+                <tr key={row.orderName} className={`border-t border-border/60 ${row.flagged ? "bg-red-500/10" : ""}`}>
+                  <td className="px-2 py-1 font-mono">{row.orderName}</td>
+                  <td className="px-2 py-1">{row.titles || "—"}</td>
+                  <td className="px-2 py-1 font-mono">{row.quantity || "—"}</td>
+                  <td className="px-2 py-1 font-mono">{usd(row.paid)}</td>
+                  <td className="px-2 py-1 font-mono">{usd(row.landed)}</td>
+                  <td className="px-2 py-1 font-mono">{row.unitLanded == null ? "—" : usd(row.unitLanded)}</td>
+                  <td className="px-2 py-1 font-mono">{pct(row.cogsPercent)}</td>
+                  <td className="px-2 py-1 font-mono">{row.suggestedPrice == null ? "—" : usd(row.suggestedPrice)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      ) : null}
       <div className="overflow-auto rounded-xl ring-1 ring-foreground/10">
         <table className="w-full text-sm">
           <thead className="text-xs text-muted-foreground">
