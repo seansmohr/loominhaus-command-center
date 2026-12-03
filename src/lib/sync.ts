@@ -233,16 +233,14 @@ async function syncShopify(storeId: string): Promise<SyncNote> {
             }[];
           };
           refunds: {
-            nodes: {
-              refundLineItems: {
-                nodes: {
-                  quantity: number;
-                  lineItem: { id: string; sku: string | null };
-                  subtotalSet: { shopMoney: { amount: string } };
-                }[];
-              };
-            }[];
-          };
+            refundLineItems: {
+              nodes: {
+                quantity: number;
+                lineItem: { id: string; sku: string | null };
+                subtotalSet: { shopMoney: { amount: string } };
+              }[];
+            };
+          }[];
           fulfillments: {
             status: string;
             displayStatus: string | null;
@@ -263,7 +261,7 @@ async function syncShopify(storeId: string): Promise<SyncNote> {
             totalRefundedSet { shopMoney { amount } }
             shippingAddress { name address1 address2 city provinceCode zip countryCodeV2 }
             lineItems(first: 50) { nodes { id sku title quantity originalUnitPriceSet { shopMoney { amount } } } }
-            refunds(first: 20) { nodes { refundLineItems(first: 50) { nodes { quantity lineItem { id sku } subtotalSet { shopMoney { amount } } } } } }
+            refunds(first: 20) { refundLineItems(first: 50) { nodes { quantity lineItem { id sku } subtotalSet { shopMoney { amount } } } } }
             fulfillments { status displayStatus createdAt updatedAt trackingInfo { number company } }
           }
         }
@@ -310,7 +308,7 @@ async function syncShopify(storeId: string): Promise<SyncNote> {
       await prisma.orderLine.deleteMany({ where: { orderId: order.id } });
       await prisma.fulfillment.deleteMany({ where: { orderId: order.id } });
       const refundedByLine = new Map<string, number>();
-      for (const refund of node.refunds?.nodes ?? []) {
+      for (const refund of node.refunds ?? []) {
         for (const item of refund.refundLineItems.nodes) {
           const lineId = gidTail(item.lineItem.id);
           const amount = Number(item.subtotalSet.shopMoney.amount);
