@@ -281,7 +281,7 @@ export function AdsTable({ rows, tags }: { rows: AdRow[]; tags: string[] }) {
 function windowTip(window: Window) {
   const parts = [
     `Net ${usdShort(window.netRevenue)}`,
-    `Google CV ${usdShort(window.netRevenue)}`,
+    `Google CV ${usdShort(window.conversionValue)}`,
     window.platformRoas == null ? "Platform ROAS —" : `Platform ROAS ${window.platformRoas.toFixed(2)}`,
     `${window.impressions.toLocaleString("en-US")} impressions`,
   ];
