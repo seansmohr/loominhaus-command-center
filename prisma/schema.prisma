@@ -97,6 +97,8 @@ model DailyStat {
   sessions                Int
   conversionRate          Decimal  @db.Decimal(8, 4)
   platformConversionValue Decimal  @db.Decimal(12, 2) @default(0)
+  clicks                  Int      @default(0)
+  impressions             Int      @default(0)
   store                   Store    @relation(fields: [storeId], references: [id], onDelete: Cascade)
 
   @@unique([storeId, date])

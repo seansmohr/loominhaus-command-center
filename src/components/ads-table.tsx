@@ -15,6 +15,7 @@ type Window = {
   clicks?: number;
   roas: number | null;
   platformRoas: number | null;
+  cpc: number | null;
 };
 export type AdRow = {
   id: string;
@@ -37,7 +38,7 @@ export type AdRow = {
 };
 
 type WindowKey = "d30" | "d14" | "d7";
-type MetricKey = "spend" | "cv" | "roas";
+type MetricKey = "spend" | "cv" | "cpc" | "roas";
 type SortKey = "title" | "trend" | `${WindowKey}${Capitalize<MetricKey>}`;
 
 const WINDOWS: { key: WindowKey; label: string }[] = [
@@ -49,6 +50,7 @@ const WINDOWS: { key: WindowKey; label: string }[] = [
 const METRICS: { key: MetricKey; label: string }[] = [
   { key: "spend", label: "Spend" },
   { key: "cv", label: "Net" },
+  { key: "cpc", label: "CPC" },
   { key: "roas", label: "ROAS" },
 ];
 
@@ -85,10 +87,12 @@ export function AdsTable({ rows, tags }: { rows: AdRow[]; tags: string[] }) {
     const value = (row: AdRow): string | number => {
       if (sort === "title") return row.title;
       if (sort === "trend") return { up: 2, flat: 1, down: 0, unknown: -1 }[row.direction];
-      const window = row[sort.slice(0, 3) as WindowKey];
-      const metric = sort.slice(3).toLowerCase() as MetricKey;
+      const windowKey: WindowKey = sort.startsWith("d30") ? "d30" : sort.startsWith("d14") ? "d14" : "d7";
+      const metric = sort.replace(/^d(30|14|7)/, "").toLowerCase() as MetricKey;
+      const window = row[windowKey];
       if (metric === "spend") return window.spend;
       if (metric === "cv") return window.netRevenue;
+      if (metric === "cpc") return window.cpc ?? -1;
       return window.roas ?? -1;
     };
     return list.sort((a, b) => {
@@ -125,15 +129,21 @@ export function AdsTable({ rows, tags }: { rows: AdRow[]; tags: string[] }) {
         cpc: row.cpc ?? "",
         spend_30d: row.d30.spend,
         cv_30d: row.d30.conversionValue,
+        cpc_30d: row.d30.cpc ?? "",
         roas_30d: row.d30.roas ?? "",
+        clicks_30d: row.d30.clicks ?? "",
         impr_30d: row.d30.impressions,
         spend_14d: row.d14.spend,
         cv_14d: row.d14.conversionValue,
+        cpc_14d: row.d14.cpc ?? "",
         roas_14d: row.d14.roas ?? "",
+        clicks_14d: row.d14.clicks ?? "",
         impr_14d: row.d14.impressions,
         spend_7d: row.d7.spend,
         cv_7d: row.d7.conversionValue,
+        cpc_7d: row.d7.cpc ?? "",
         roas_7d: row.d7.roas ?? "",
+        clicks_7d: row.d7.clicks ?? "",
         impr_7d: row.d7.impressions,
         direction: row.direction,
         tags: row.tags.join("|"),
@@ -178,20 +188,21 @@ export function AdsTable({ rows, tags }: { rows: AdRow[]; tags: string[] }) {
         </Button>
       </div>
       <p className="mb-2 text-xs text-muted-foreground">
-        {filtered.length} products. Each window shows spend, conversion value, and ROAS. Hover a figure for impressions. Trend compares 7-day ROAS with 30-day ROAS.
+        {filtered.length} products. Each window shows spend, net, CPC, and ROAS. Hover a figure for impressions and Google CV. Trend compares 7-day ROAS with 30-day ROAS.
       </p>
       <div className="max-h-[70vh] overflow-auto rounded-xl ring-1 ring-border">
         <table className="w-full table-fixed border-collapse text-xs">
           <colgroup>
-            <col className="w-[28%]" />
+            <col className="w-[22%]" />
             {WINDOWS.map((window) => (
               <Fragment key={window.key}>
-                <col className="w-[7.5%]" />
-                <col className="w-[7.5%]" />
-                <col className="w-[7%]" />
+                <col className="w-[6%]" />
+                <col className="w-[6%]" />
+                <col className="w-[5.5%]" />
+                <col className="w-[5.5%]" />
               </Fragment>
             ))}
-            <col className="w-[6%]" />
+            <col className="w-[5%]" />
           </colgroup>
           <thead>
             <tr>
@@ -203,7 +214,7 @@ export function AdsTable({ rows, tags }: { rows: AdRow[]; tags: string[] }) {
                 Product{marker("title")}
               </th>
               {WINDOWS.map((window) => (
-                <th key={window.key} colSpan={3} className={groupHead}>
+                <th key={window.key} colSpan={4} className={groupHead}>
                   {window.label}
                 </th>
               ))}
@@ -254,7 +265,7 @@ export function AdsTable({ rows, tags }: { rows: AdRow[]; tags: string[] }) {
                 </tr>
                 {open === row.id ? (
                   <tr className="bg-muted/40">
-                    <td colSpan={11} className="px-3 py-2 text-[11px] text-muted-foreground">
+                    <td colSpan={14} className="px-3 py-2 text-[11px] text-muted-foreground">
                       <p className="mb-1">
                         {row.status} · {row.variantCount} variants · cost {row.cost == null ? "—" : usd(row.cost)} · refunds {usdShort(row.refunds)}
                         {` · 30D ${row.d30.impressions.toLocaleString("en-US")} impr, ${row.d30.clicks ?? row.clicks} clicks`}
@@ -283,6 +294,7 @@ function windowTip(window: Window) {
     `Net ${usdShort(window.netRevenue)}`,
     `Google CV ${usdShort(window.conversionValue)}`,
     window.platformRoas == null ? "Platform ROAS —" : `Platform ROAS ${window.platformRoas.toFixed(2)}`,
+    window.cpc == null ? "CPC —" : `CPC ${usd(window.cpc)}`,
     `${window.impressions.toLocaleString("en-US")} impressions`,
   ];
   if (window.clicks != null) parts.push(`${window.clicks.toLocaleString("en-US")} clicks`);
@@ -293,11 +305,14 @@ function WindowCells({ window }: { window: Window }) {
   const tip = windowTip(window);
   return (
     <>
-      <td className="border-l border-border px-1.5 py-1 text-right font-mono tabular-nums" title={tip}>
+      <td className="border-l border-border px-1 py-1 text-right font-mono tabular-nums" title={tip}>
         {usdShort(window.spend)}
       </td>
-      <td className="px-1.5 py-1 text-right font-mono tabular-nums" title={tip}>
+      <td className="px-1 py-1 text-right font-mono tabular-nums" title={tip}>
         {usdShort(window.netRevenue)}
+      </td>
+      <td className="px-1 py-1 text-right font-mono tabular-nums" title={tip}>
+        {window.cpc == null ? "—" : usd(window.cpc)}
       </td>
       <td className="p-0 text-right align-middle" title={tip}>
         <RoasCell value={window.roas} />

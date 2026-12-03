@@ -124,9 +124,9 @@ function productRows(
       impressions: d30.impressions,
       ctr: ctr(d30.clicks, d30.impressions),
       cpc: cpc(d30.spend, d30.clicks),
-      d7: { ...d7, netRevenue: net.d7, roas: roas7, platformRoas: platformRoas7 },
-      d14: { ...d14, netRevenue: net.d14, roas: roas14, platformRoas: platformRoas14 },
-      d30: { ...d30, netRevenue: net.d30, roas: roas30, platformRoas: platformRoas30 },
+      d7: { ...d7, netRevenue: net.d7, roas: roas7, platformRoas: platformRoas7, cpc: cpc(d7.spend, d7.clicks) },
+      d14: { ...d14, netRevenue: net.d14, roas: roas14, platformRoas: platformRoas14, cpc: cpc(d14.spend, d14.clicks) },
+      d30: { ...d30, netRevenue: net.d30, roas: roas30, platformRoas: platformRoas30, cpc: cpc(d30.spend, d30.clicks) },
       direction: roasDirection(roas7, roas30),
     };
   });
@@ -226,6 +226,8 @@ function moneyDays(
     sessions: number;
     conversionRate: unknown;
     platformConversionValue: unknown;
+    clicks?: number;
+    impressions?: number;
   }[],
 ) {
   return stats.map((day) => ({
@@ -234,6 +236,8 @@ function moneyDays(
     sessions: day.sessions,
     conversionRate: num(day.conversionRate),
     platformConversionValue: num(day.platformConversionValue),
+    clicks: day.clicks ?? 0,
+    impressions: day.impressions ?? 0,
     ...(() => {
       const figures = profitFigures({
         revenue: num(day.revenue),
@@ -303,6 +307,8 @@ export async function getOverview(params: { range?: string | null; from?: string
     const platformConversionValue = days.reduce((sum, day) => sum + day.platformConversionValue, 0);
     const profit = days.reduce((sum, day) => sum + day.profit, 0);
     const orders = days.reduce((sum, day) => sum + day.orders, 0);
+    const clicks = days.reduce((sum, day) => sum + day.clicks, 0);
+    const impressions = days.reduce((sum, day) => sum + day.impressions, 0);
     return {
       id: store.id,
       name: store.name,
@@ -326,6 +332,9 @@ export async function getOverview(params: { range?: string | null; from?: string
         profit,
         roas: roas(revenue, adSpend),
         platformRoas: roas(platformConversionValue, adSpend),
+        clicks,
+        impressions,
+        cpc: cpc(adSpend, clicks),
       },
     };
   });

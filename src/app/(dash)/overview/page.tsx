@@ -55,6 +55,11 @@ export default async function OverviewPage({
                 <Metric label="Platform ROAS" value={roasText(store.totals.platformRoas)} hint="Conversion value / spend" tone={roasTone(store.totals.platformRoas)} />
                 <Metric label="Profit" value={usd(store.totals.profit)} />
               </div>
+              <div className="mt-2 grid grid-cols-3 gap-2">
+                <Metric label="Average CPC" value={store.totals.cpc == null ? "—" : usd(store.totals.cpc)} hint="Spend / clicks" />
+                <Metric label="Clicks" value={store.totals.clicks.toLocaleString("en-US")} />
+                <Metric label="Impressions" value={store.totals.impressions.toLocaleString("en-US")} />
+              </div>
               <div className="mt-3 flex flex-wrap items-baseline gap-x-6 gap-y-1 text-sm text-muted-foreground">
                 <p>
                   Fulfilz balance {data.fulfilz ? usd(data.fulfilz.balance) : "—"}

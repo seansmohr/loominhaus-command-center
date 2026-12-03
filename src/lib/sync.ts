@@ -394,6 +394,8 @@ async function rebuildDailyFromOrders(storeId: string) {
         : dayOrders.length / Math.max(dayOrders.length * 40, 1),
       adSpend: existing?.adSpend ?? 0,
       platformConversionValue: existing?.platformConversionValue ?? 0,
+      clicks: existing?.clicks ?? 0,
+      impressions: existing?.impressions ?? 0,
     };
     await prisma.dailyStat.upsert({
       where: { storeId_date: { storeId, date: new Date(`${key}T00:00:00.000Z`) } },
@@ -522,10 +524,14 @@ async function syncGoogle(storeId: string, timeZone: string): Promise<SyncNote> 
         conversionRate: 0,
         adSpend: round2(day.spend),
         platformConversionValue: round2(day.conversionValue),
+        clicks: day.clicks,
+        impressions: day.impressions,
       },
       update: {
         adSpend: round2(day.spend),
         platformConversionValue: round2(day.conversionValue),
+        clicks: day.clicks,
+        impressions: day.impressions,
         revenue: existing?.revenue,
       },
     });

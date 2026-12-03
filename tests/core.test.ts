@@ -629,3 +629,10 @@ describe("Customer Service rundown items", () => {
     expect(parseRundownDate("Dec 3")).toBeNull();
   });
 });
+
+describe("average CPC", () => {
+  it("is null when there are no clicks and spend / clicks otherwise", () => {
+    expect(cpc(50.21, 0)).toBeNull();
+    expect(cpc(50.21, 7)).toBeCloseTo(7.172857, 5);
+  });
+});
