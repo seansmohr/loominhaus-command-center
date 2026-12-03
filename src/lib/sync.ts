@@ -211,6 +211,7 @@ async function syncShopify(storeId: string): Promise<SyncNote> {
           createdAt: string;
           displayFinancialStatus: string | null;
           displayFulfillmentStatus: string;
+          originalTotalPriceSet: { shopMoney: { amount: string } };
           currentTotalPriceSet: { shopMoney: { amount: string } };
           totalRefundedSet: { shopMoney: { amount: string } };
           shippingAddress: {
@@ -224,10 +225,22 @@ async function syncShopify(storeId: string): Promise<SyncNote> {
           } | null;
           lineItems: {
             nodes: {
+              id: string;
               sku: string | null;
               title: string;
               quantity: number;
               originalUnitPriceSet: { shopMoney: { amount: string } };
+            }[];
+          };
+          refunds: {
+            nodes: {
+              refundLineItems: {
+                nodes: {
+                  quantity: number;
+                  lineItem: { id: string; sku: string | null };
+                  subtotalSet: { shopMoney: { amount: string } };
+                }[];
+              };
             }[];
           };
           fulfillments: {
@@ -245,10 +258,12 @@ async function syncShopify(storeId: string): Promise<SyncNote> {
           pageInfo { hasNextPage endCursor }
           nodes {
             id name email createdAt displayFinancialStatus displayFulfillmentStatus
+            originalTotalPriceSet { shopMoney { amount } }
             currentTotalPriceSet { shopMoney { amount } }
             totalRefundedSet { shopMoney { amount } }
             shippingAddress { name address1 address2 city provinceCode zip countryCodeV2 }
-            lineItems(first: 20) { nodes { sku title quantity originalUnitPriceSet { shopMoney { amount } } } }
+            lineItems(first: 50) { nodes { id sku title quantity originalUnitPriceSet { shopMoney { amount } } } }
+            refunds(first: 20) { nodes { refundLineItems(first: 50) { nodes { quantity lineItem { id sku } subtotalSet { shopMoney { amount } } } } } }
             fulfillments { status displayStatus createdAt updatedAt trackingInfo { number company } }
           }
         }
@@ -268,7 +283,7 @@ async function syncShopify(storeId: string): Promise<SyncNote> {
           createdAt: new Date(node.createdAt),
           financialStatus: node.displayFinancialStatus ?? "UNKNOWN",
           fulfillmentStatus: node.displayFulfillmentStatus,
-          total: node.currentTotalPriceSet.shopMoney.amount,
+          total: node.originalTotalPriceSet?.shopMoney.amount ?? node.currentTotalPriceSet.shopMoney.amount,
           refunded: node.totalRefundedSet.shopMoney.amount,
           shippingName: address?.name,
           address1: address?.address1,
@@ -281,7 +296,7 @@ async function syncShopify(storeId: string): Promise<SyncNote> {
         update: {
           financialStatus: node.displayFinancialStatus ?? "UNKNOWN",
           fulfillmentStatus: node.displayFulfillmentStatus,
-          total: node.currentTotalPriceSet.shopMoney.amount,
+          total: node.originalTotalPriceSet?.shopMoney.amount ?? node.currentTotalPriceSet.shopMoney.amount,
           refunded: node.totalRefundedSet.shopMoney.amount,
           shippingName: address?.name,
           address1: address?.address1,
@@ -294,6 +309,14 @@ async function syncShopify(storeId: string): Promise<SyncNote> {
       });
       await prisma.orderLine.deleteMany({ where: { orderId: order.id } });
       await prisma.fulfillment.deleteMany({ where: { orderId: order.id } });
+      const refundedByLine = new Map<string, number>();
+      for (const refund of node.refunds?.nodes ?? []) {
+        for (const item of refund.refundLineItems.nodes) {
+          const lineId = gidTail(item.lineItem.id);
+          const amount = Number(item.subtotalSet.shopMoney.amount);
+          refundedByLine.set(lineId, (refundedByLine.get(lineId) ?? 0) + amount);
+        }
+      }
       await prisma.orderLine.createMany({
         data: node.lineItems.nodes.map((line) => ({
           orderId: order.id,
@@ -301,6 +324,7 @@ async function syncShopify(storeId: string): Promise<SyncNote> {
           title: line.title,
           quantity: line.quantity,
           price: line.originalUnitPriceSet.shopMoney.amount,
+          refunded: round2(refundedByLine.get(gidTail(line.id)) ?? 0),
         })),
       });
       await prisma.fulfillment.createMany({

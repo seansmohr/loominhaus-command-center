@@ -2,8 +2,8 @@
 
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
-import { useState } from "react";
-import { Menu, RefreshCw } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import { Menu, PanelRight, RefreshCw } from "lucide-react";
 import { TAB_GROUPS, tabByHref } from "@/lib/tabs";
 import { Button } from "@/components/ui/button";
 import { Sheet, SheetContent, SheetHeader, SheetTitle } from "@/components/ui/sheet";
@@ -26,7 +26,16 @@ export function AppShell({
   const [navOpen, setNavOpen] = useState(false);
   const [syncing, setSyncing] = useState(false);
   const [syncNote, setSyncNote] = useState<string | null>(null);
+  const [assistantsOpen, setAssistantsOpen] = useState(pathname !== "/ads");
+  const previousPath = useRef(pathname);
   const current = tabByHref(pathname);
+
+  useEffect(() => {
+    if (pathname === "/ads" && previousPath.current !== "/ads") {
+      setAssistantsOpen(false);
+    }
+    previousPath.current = pathname;
+  }, [pathname]);
 
   async function syncNow() {
     setSyncing(true);
@@ -85,7 +94,7 @@ export function AppShell({
         </div>
         <div className="min-h-0 flex-1 overflow-y-auto">{nav}</div>
       </aside>
-      <div className="lg:pl-60 xl:pr-[22rem]">
+      <div className={cn("lg:pl-60", assistantsOpen && "xl:pr-[22rem]")}>
         <header className="sticky top-0 z-20 flex items-center gap-3 border-b border-border bg-background/90 px-4 py-3 backdrop-blur">
           <Button variant="ghost" size="icon" className="lg:hidden" onClick={() => setNavOpen(true)} aria-label="Open navigation">
             <Menu />
@@ -102,6 +111,17 @@ export function AppShell({
             <RefreshCw className={syncing ? "animate-spin" : ""} />
             Sync
           </Button>
+          <Button
+            variant="outline"
+            size="sm"
+            className="hidden xl:inline-flex"
+            onClick={() => setAssistantsOpen((open) => !open)}
+            aria-pressed={assistantsOpen}
+            aria-label={assistantsOpen ? "Hide assistants" : "Show assistants"}
+          >
+            <PanelRight />
+            {assistantsOpen ? "Hide assistants" : "Assistants"}
+          </Button>
           <form action="/api/auth/logout" method="post">
             <Button variant="ghost" size="sm" type="submit">
               Sign out
@@ -111,7 +131,7 @@ export function AppShell({
         {syncNote ? <p className="px-4 pt-3 text-xs text-muted-foreground">{syncNote}</p> : null}
         <main className="px-4 py-5 lg:px-6">{children}</main>
       </div>
-      <aside className="fixed inset-y-0 right-0 z-20 hidden w-[22rem] border-l border-border bg-card xl:flex">
+      <aside className={cn("fixed inset-y-0 right-0 z-20 hidden w-[22rem] border-l border-border bg-card", assistantsOpen && "xl:flex")}>
         <BotPanel />
       </aside>
       <Sheet open={navOpen} onOpenChange={setNavOpen}>

@@ -3,6 +3,18 @@ export function usd(value: number | null | undefined): string {
   return new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" }).format(value);
 }
 
+/** Currency with cents dropped at $100 and above, e.g. $1,031.98 -> $1,032. */
+export function usdShort(value: number | null | undefined): string {
+  if (value == null || Number.isNaN(value)) return "—";
+  const digits = Math.abs(value) >= 100 ? 0 : 2;
+  return new Intl.NumberFormat("en-US", {
+    style: "currency",
+    currency: "USD",
+    minimumFractionDigits: digits,
+    maximumFractionDigits: digits,
+  }).format(value);
+}
+
 export function num(value: unknown): number {
   if (value == null) return 0;
   if (typeof value === "number") return value;

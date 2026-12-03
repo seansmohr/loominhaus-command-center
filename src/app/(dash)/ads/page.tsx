@@ -11,7 +11,7 @@ export default async function AdsPage() {
     <div>
       <PageIntro
         title="Ads"
-        lede="ROAS over 7, 14, and 30 days, CPC, and whether the short window is moving against the 30-day baseline. Offer ids like shopify_US_product_variant map back to Shopify."
+        lede="ROAS is Shopify net revenue (after refunds) divided by Google Ads spend, over 30, 14, and 7 days. Hover a figure for Google conversion value and impressions."
       />
       <DemoBanner visibility={data.visibility} />
       {data.visibility !== "demo" && !connected && data.rows.length === 0 ? (

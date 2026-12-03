@@ -16,7 +16,8 @@ import {
   suggestPrice,
 } from "@/lib/calculations";
 import { classifyShipment } from "@/lib/tracking";
-import { roasTone } from "@/lib/format";
+import { roasTone, usdShort } from "@/lib/format";
+import { lineNetRevenue, netRevenueByProduct, orderNetRevenue } from "@/lib/net-revenue";
 import { buildOfferIndex, matchOfferToProduct, parseShopifyOfferId } from "@/lib/offer-id";
 import { resolveDateRange } from "@/lib/date-range";
 import { toCsv } from "@/lib/csv";
@@ -554,5 +555,30 @@ describe("roas tone", () => {
     expect(roasTone(3.0)).toBe("warn");
     expect(roasTone(3.01)).toBe("good");
     expect(roasTone(20.55)).toBe("good");
+  });
+});
+
+describe("net revenue after refunds", () => {
+  it("treats a fully refunded line as zero net revenue", () => {
+    expect(lineNetRevenue({ price: 31.99, quantity: 1, refunded: 31.99 })).toBe(0);
+    expect(orderNetRevenue({ total: 31.99, refunded: 31.99 })).toBe(0);
+    expect(usdShort(1031.98)).toBe("$1,032");
+    expect(usdShort(14.97)).toBe("$14.97");
+  });
+
+  it("attributes Shopify net revenue into 7, 14, and 30 day windows", () => {
+    const products = [{ id: "noelle", variants: [{ sku: "csd2609101691-a" }] }];
+    const orders = [
+      {
+        createdAt: new Date("2026-11-28T18:00:00.000Z"),
+        lines: [{ sku: "CSD2609101691-A", price: 31.99, quantity: 1, refunded: 31.99 }],
+      },
+      {
+        createdAt: new Date("2026-12-01T18:00:00.000Z"),
+        lines: [{ sku: "other", price: 10, quantity: 1, refunded: 0 }],
+      },
+    ];
+    const nets = netRevenueByProduct(products, orders, "2026-12-02", "America/Los_Angeles");
+    expect(nets.get("noelle")).toEqual({ d7: 0, d14: 0, d30: 0 });
   });
 });

@@ -24,6 +24,7 @@ import { titleIssues } from "@/lib/titles";
 import { ALL_TABS } from "@/lib/tabs";
 import { botEnvNames } from "@/lib/bots";
 import { daysInRange, resolveDateRange } from "@/lib/date-range";
+import { netRevenueByProduct } from "@/lib/net-revenue";
 
 export type Visibility = "demo" | "live" | "blocked";
 
@@ -75,15 +76,20 @@ function productRows(
     }[];
     metrics: { windowDays: number; spend: unknown; conversionValue: unknown; clicks: number; impressions: number; refunds: unknown }[];
   }[],
+  nets: Map<string, { d7: number; d14: number; d30: number }> = new Map(),
 ) {
   return products.map((product) => {
     const d7 = windowOf(product.metrics, 7);
     const d14 = windowOf(product.metrics, 14);
     const d30 = windowOf(product.metrics, 30);
     const primary = product.variants[0];
-    const roas7 = roas(d7.conversionValue, d7.spend);
-    const roas14 = roas(d14.conversionValue, d14.spend);
-    const roas30 = roas(d30.conversionValue, d30.spend);
+    const net = nets.get(product.id) ?? { d7: 0, d14: 0, d30: 0 };
+    const roas7 = roas(net.d7, d7.spend);
+    const roas14 = roas(net.d14, d14.spend);
+    const roas30 = roas(net.d30, d30.spend);
+    const platformRoas7 = roas(d7.conversionValue, d7.spend);
+    const platformRoas14 = roas(d14.conversionValue, d14.spend);
+    const platformRoas30 = roas(d30.conversionValue, d30.spend);
     return {
       id: product.id,
       shopifyProductId: product.shopifyProductId,
@@ -117,9 +123,9 @@ function productRows(
       impressions: d30.impressions,
       ctr: ctr(d30.clicks, d30.impressions),
       cpc: cpc(d30.spend, d30.clicks),
-      d7: { ...d7, roas: roas7 },
-      d14: { ...d14, roas: roas14 },
-      d30: { ...d30, roas: roas30 },
+      d7: { ...d7, netRevenue: net.d7, roas: roas7, platformRoas: platformRoas7 },
+      d14: { ...d14, netRevenue: net.d14, roas: roas14, platformRoas: platformRoas14 },
+      d30: { ...d30, netRevenue: net.d30, roas: roas30, platformRoas: platformRoas30 },
       direction: roasDirection(roas7, roas30),
     };
   });
@@ -149,9 +155,11 @@ async function catalog() {
       notes: { orderBy: { notedAt: "desc" } },
     },
   });
-  const rows = stores.flatMap((store) =>
-    productRows(store.products).map((row) => ({ ...row, storeId: store.id, storeName: store.name })),
-  );
+  const rows = stores.flatMap((store) => {
+    const today = storeToday(store.timezone || "America/Los_Angeles");
+    const nets = netRevenueByProduct(store.products, store.orders, today, store.timezone || "America/Los_Angeles");
+    return productRows(store.products, nets).map((row) => ({ ...row, storeId: store.id, storeName: store.name }));
+  });
   const keywords = await prisma.keywordVolume.findMany({ orderBy: { avgMonthlySearches: "desc" } });
   return { visibility, settings, stores, rows, keywords };
 }
@@ -225,13 +233,16 @@ function moneyDays(
     sessions: day.sessions,
     conversionRate: num(day.conversionRate),
     platformConversionValue: num(day.platformConversionValue),
-    ...profitFigures({
-      revenue: num(day.revenue),
-      cogs: num(day.cogs),
-      adSpend: num(day.adSpend),
-      fees: num(day.fees),
-      refunds: num(day.refunds),
-    }),
+    ...(() => {
+      const figures = profitFigures({
+        revenue: num(day.revenue),
+        cogs: num(day.cogs),
+        adSpend: num(day.adSpend),
+        fees: num(day.fees),
+        refunds: num(day.refunds),
+      });
+      return { ...figures, netRevenue: figures.revenue - figures.refunds };
+    })(),
   }));
 }
 
@@ -242,7 +253,7 @@ export async function getOverview(params: { range?: string | null; from?: string
   const range = resolveDateRange(params, today);
   const cards = data.stores.map((store) => {
     const days = daysInRange(moneyDays(store.dailyStats), range.start, range.end);
-    const revenue = days.reduce((sum, day) => sum + day.revenue, 0);
+    const revenue = days.reduce((sum, day) => sum + day.netRevenue, 0);
     const adSpend = days.reduce((sum, day) => sum + day.adSpend, 0);
     const platformConversionValue = days.reduce((sum, day) => sum + day.platformConversionValue, 0);
     const profit = days.reduce((sum, day) => sum + day.profit, 0);
@@ -258,7 +269,7 @@ export async function getOverview(params: { range?: string | null; from?: string
       openIssues: store.issues.filter((issue) => issue.status === "pending").length,
       days: days.map((day) => ({
         date: day.date,
-        revenue: day.revenue,
+        revenue: day.netRevenue,
         adSpend: day.adSpend,
         profit: day.profit,
       })),
@@ -330,7 +341,7 @@ export async function getPerformance() {
     stores: data.stores.map((store) => {
       const days = moneyDays(store.dailyStats);
       const sum = (slice: typeof days) => {
-        const revenue = slice.reduce((total, day) => total + day.revenue, 0);
+        const revenue = slice.reduce((total, day) => total + day.netRevenue, 0);
         const adSpend = slice.reduce((total, day) => total + day.adSpend, 0);
         const platform = slice.reduce((total, day) => total + day.platformConversionValue, 0);
         return { revenue, adSpend, platform, roas: roas(revenue, adSpend), platformRoas: roas(platform, adSpend) };

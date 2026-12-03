@@ -5,9 +5,17 @@ import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
 import { RoasCell, Direction } from "@/components/blocks";
 import { toCsv } from "@/lib/csv";
-import { pct, usd } from "@/lib/format";
+import { usd, usdShort } from "@/lib/format";
 
-type Window = { spend: number; conversionValue: number; impressions: number; roas: number | null };
+type Window = {
+  spend: number;
+  conversionValue: number;
+  netRevenue: number;
+  impressions: number;
+  clicks?: number;
+  roas: number | null;
+  platformRoas: number | null;
+};
 export type AdRow = {
   id: string;
   title: string;
@@ -28,7 +36,25 @@ export type AdRow = {
   direction: "up" | "down" | "flat" | "unknown";
 };
 
-type SortKey = "title" | "roas7" | "roas14" | "roas30" | "spend" | "cpc" | "ctr" | "adDays";
+type WindowKey = "d30" | "d14" | "d7";
+type MetricKey = "spend" | "cv" | "roas";
+type SortKey = "title" | "trend" | `${WindowKey}${Capitalize<MetricKey>}`;
+
+const WINDOWS: { key: WindowKey; label: string }[] = [
+  { key: "d30", label: "30D" },
+  { key: "d14", label: "14D" },
+  { key: "d7", label: "7D" },
+];
+
+const METRICS: { key: MetricKey; label: string }[] = [
+  { key: "spend", label: "Spend" },
+  { key: "cv", label: "Net" },
+  { key: "roas", label: "ROAS" },
+];
+
+function sortKeyFor(window: WindowKey, metric: MetricKey): SortKey {
+  return `${window}${metric[0].toUpperCase()}${metric.slice(1)}` as SortKey;
+}
 
 export function AdsTable({ rows, tags }: { rows: AdRow[]; tags: string[] }) {
   const [search, setSearch] = useState("");
@@ -38,7 +64,7 @@ export function AdsTable({ rows, tags }: { rows: AdRow[]; tags: string[] }) {
   const [minCost, setMinCost] = useState("");
   const [status, setStatus] = useState("ALL");
   const [tag, setTag] = useState("ALL");
-  const [sort, setSort] = useState<SortKey>("roas7");
+  const [sort, setSort] = useState<SortKey>("d30Spend");
   const [dir, setDir] = useState<"asc" | "desc">("desc");
   const [open, setOpen] = useState<string | null>(null);
 
@@ -56,15 +82,14 @@ export function AdsTable({ rows, tags }: { rows: AdRow[]; tags: string[] }) {
       if (tag !== "ALL" && !row.tags.includes(tag)) return false;
       return true;
     });
-    const value = (row: AdRow) => {
+    const value = (row: AdRow): string | number => {
       if (sort === "title") return row.title;
-      if (sort === "roas7") return row.d7.roas ?? -1;
-      if (sort === "roas14") return row.d14.roas ?? -1;
-      if (sort === "roas30") return row.d30.roas ?? -1;
-      if (sort === "spend") return row.d30.spend;
-      if (sort === "cpc") return row.cpc ?? -1;
-      if (sort === "ctr") return row.ctr ?? -1;
-      return row.adDays;
+      if (sort === "trend") return { up: 2, flat: 1, down: 0, unknown: -1 }[row.direction];
+      const window = row[sort.slice(0, 3) as WindowKey];
+      const metric = sort.slice(3).toLowerCase() as MetricKey;
+      if (metric === "spend") return window.spend;
+      if (metric === "cv") return window.netRevenue;
+      return window.roas ?? -1;
     };
     return list.sort((a, b) => {
       const left = value(a);
@@ -82,6 +107,11 @@ export function AdsTable({ rows, tags }: { rows: AdRow[]; tags: string[] }) {
     }
   }
 
+  function marker(key: SortKey) {
+    if (sort !== key) return "";
+    return dir === "asc" ? " \u2191" : " \u2193";
+  }
+
   function exportCsv() {
     const csv = toCsv(
       filtered.map((row) => ({
@@ -89,23 +119,22 @@ export function AdsTable({ rows, tags }: { rows: AdRow[]; tags: string[] }) {
         status: row.status,
         variants: row.variantCount,
         cost: row.cost ?? "",
-        conversion_value_30d: row.d30.conversionValue,
         refunds: row.refunds,
         clicks: row.clicks,
         ctr: row.ctr ?? "",
         cpc: row.cpc ?? "",
-        roas_7d: row.d7.roas ?? "",
-        spend_7d: row.d7.spend,
-        cv_7d: row.d7.conversionValue,
-        impr_7d: row.d7.impressions,
-        roas_14d: row.d14.roas ?? "",
-        spend_14d: row.d14.spend,
-        cv_14d: row.d14.conversionValue,
-        impr_14d: row.d14.impressions,
-        roas_30d: row.d30.roas ?? "",
         spend_30d: row.d30.spend,
         cv_30d: row.d30.conversionValue,
+        roas_30d: row.d30.roas ?? "",
         impr_30d: row.d30.impressions,
+        spend_14d: row.d14.spend,
+        cv_14d: row.d14.conversionValue,
+        roas_14d: row.d14.roas ?? "",
+        impr_14d: row.d14.impressions,
+        spend_7d: row.d7.spend,
+        cv_7d: row.d7.conversionValue,
+        roas_7d: row.d7.roas ?? "",
+        impr_7d: row.d7.impressions,
         direction: row.direction,
         tags: row.tags.join("|"),
       })),
@@ -119,23 +148,26 @@ export function AdsTable({ rows, tags }: { rows: AdRow[]; tags: string[] }) {
     URL.revokeObjectURL(url);
   }
 
-  const th = "sticky top-0 bg-card px-2 py-2 text-right font-medium whitespace-nowrap";
+  const groupHead =
+    "sticky top-0 z-10 border-l border-border bg-card px-1.5 py-1.5 text-center text-[11px] font-semibold tracking-wide text-muted-foreground uppercase";
+  const metricHead =
+    "sticky top-8 z-10 bg-card px-1.5 py-1 text-right text-[10px] font-medium whitespace-nowrap text-muted-foreground cursor-pointer hover:text-foreground";
 
   return (
     <div>
       <div className="mb-3 flex flex-wrap gap-2">
         <Input className="w-52" placeholder="Search title, SKU, tag" value={search} onChange={(event) => setSearch(event.target.value)} />
-        <Input className="w-32" placeholder="Min ROAS 7D" value={minRoas} onChange={(event) => setMinRoas(event.target.value)} inputMode="decimal" />
-        <Input className="w-32" placeholder="Max ROAS 7D" value={maxRoas} onChange={(event) => setMaxRoas(event.target.value)} inputMode="decimal" />
-        <Input className="w-32" placeholder="Min ad days" value={minDays} onChange={(event) => setMinDays(event.target.value)} inputMode="numeric" />
-        <Input className="w-36" placeholder="Min 30D spend" value={minCost} onChange={(event) => setMinCost(event.target.value)} inputMode="decimal" />
-        <select className="h-8 w-36 rounded-lg border border-input bg-transparent px-2 text-sm" value={status} onChange={(event) => setStatus(event.target.value)}>
+        <Input className="w-28" placeholder="Min ROAS 7D" value={minRoas} onChange={(event) => setMinRoas(event.target.value)} inputMode="decimal" />
+        <Input className="w-28" placeholder="Max ROAS 7D" value={maxRoas} onChange={(event) => setMaxRoas(event.target.value)} inputMode="decimal" />
+        <Input className="w-28" placeholder="Min ad days" value={minDays} onChange={(event) => setMinDays(event.target.value)} inputMode="numeric" />
+        <Input className="w-32" placeholder="Min 30D spend" value={minCost} onChange={(event) => setMinCost(event.target.value)} inputMode="decimal" />
+        <select className="h-8 w-32 rounded-lg border border-input bg-transparent px-2 text-sm" value={status} onChange={(event) => setStatus(event.target.value)}>
           <option value="ALL">Any status</option>
           <option>ACTIVE</option>
           <option>DRAFT</option>
           <option>ARCHIVED</option>
         </select>
-        <select className="h-8 w-36 rounded-lg border border-input bg-transparent px-2 text-sm" value={tag} onChange={(event) => setTag(event.target.value)}>
+        <select className="h-8 w-32 rounded-lg border border-input bg-transparent px-2 text-sm" value={tag} onChange={(event) => setTag(event.target.value)}>
           <option value="ALL">Any tag</option>
           {tags.map((item) => (
             <option key={item}>{item}</option>
@@ -145,65 +177,92 @@ export function AdsTable({ rows, tags }: { rows: AdRow[]; tags: string[] }) {
           Export CSV
         </Button>
       </div>
-      <p className="mb-2 text-xs text-muted-foreground">{filtered.length} products. ROAS is conversion value divided by spend. Direction compares 7-day ROAS with 30-day ROAS.</p>
-      <div className="max-h-[70vh] overflow-auto rounded-xl ring-1 ring-foreground/10">
-        <table className="w-max min-w-full border-collapse text-xs">
+      <p className="mb-2 text-xs text-muted-foreground">
+        {filtered.length} products. Each window shows spend, conversion value, and ROAS. Hover a figure for impressions. Trend compares 7-day ROAS with 30-day ROAS.
+      </p>
+      <div className="max-h-[70vh] overflow-auto rounded-xl ring-1 ring-border">
+        <table className="w-full table-fixed border-collapse text-xs">
+          <colgroup>
+            <col className="w-[28%]" />
+            {WINDOWS.map((window) => (
+              <Fragment key={window.key}>
+                <col className="w-[7.5%]" />
+                <col className="w-[7.5%]" />
+                <col className="w-[7%]" />
+              </Fragment>
+            ))}
+            <col className="w-[6%]" />
+          </colgroup>
           <thead>
-            <tr className="text-muted-foreground">
-              <th className="sticky top-0 left-0 z-20 bg-card px-2 py-2 text-left">Product</th>
-              <Sortable label="Status" />
-              <th className={th}>Variants</th>
-              <th className={th}>Cost</th>
-              <th className={th}>CV 30D</th>
-              <th className={th}>Refunds</th>
-              <th className={th}>Clicks</th>
-              <th className={`${th} cursor-pointer`} onClick={() => toggle("ctr")}>CTR</th>
-              <th className={`${th} cursor-pointer`} onClick={() => toggle("cpc")}>CPC</th>
-              <th className={`${th} cursor-pointer`} onClick={() => toggle("roas7")}>7D ROAS</th>
-              <th className={th}>7D Spend</th>
-              <th className={th}>7D CV</th>
-              <th className={th}>7D Impr</th>
-              <th className={`${th} cursor-pointer`} onClick={() => toggle("roas14")}>14D ROAS</th>
-              <th className={th}>14D Spend</th>
-              <th className={th}>14D CV</th>
-              <th className={th}>14D Impr</th>
-              <th className={`${th} cursor-pointer`} onClick={() => toggle("roas30")}>30D ROAS</th>
-              <th className={`${th} cursor-pointer`} onClick={() => toggle("spend")}>30D Spend</th>
-              <th className={th}>30D CV</th>
-              <th className={th}>30D Impr</th>
-              <th className={th}>Trend</th>
+            <tr>
+              <th
+                rowSpan={2}
+                className="sticky top-0 left-0 z-20 cursor-pointer bg-card px-2 py-1.5 text-left text-[11px] font-semibold tracking-wide text-muted-foreground uppercase"
+                onClick={() => toggle("title")}
+              >
+                Product{marker("title")}
+              </th>
+              {WINDOWS.map((window) => (
+                <th key={window.key} colSpan={3} className={groupHead}>
+                  {window.label}
+                </th>
+              ))}
+              <th
+                rowSpan={2}
+                className="sticky top-0 z-10 cursor-pointer border-l border-border bg-card px-1.5 py-1.5 text-right text-[11px] font-semibold tracking-wide text-muted-foreground uppercase"
+                onClick={() => toggle("trend")}
+              >
+                Trend{marker("trend")}
+              </th>
+            </tr>
+            <tr>
+              {WINDOWS.flatMap((window) =>
+                METRICS.map((metric, metricIndex) => {
+                  const key = sortKeyFor(window.key, metric.key);
+                  return (
+                    <th
+                      key={key}
+                      className={`${metricHead} ${metricIndex === 0 ? "border-l border-border" : ""}`}
+                      onClick={() => toggle(key)}
+                    >
+                      {metric.label}
+                      {marker(key)}
+                    </th>
+                  );
+                }),
+              )}
             </tr>
           </thead>
           <tbody>
             {filtered.map((row) => (
               <Fragment key={row.id}>
-                <tr className="border-t border-border/70 odd:bg-background/40">
-                  <td className="sticky left-0 z-10 bg-card px-2 py-1.5">
-                    <button type="button" className="text-left" onClick={() => setOpen(open === row.id ? null : row.id)}>
-                      <span className="mr-2 inline-flex size-7 items-center justify-center rounded bg-primary/20 text-[10px] text-primary-foreground">
+                <tr className="border-t border-border/70 odd:bg-background/50">
+                  <td className="sticky left-0 z-10 bg-card px-2 py-1">
+                    <button type="button" className="flex w-full items-center gap-2 text-left" onClick={() => setOpen(open === row.id ? null : row.id)} title={row.title}>
+                      <span className="inline-flex size-6 shrink-0 items-center justify-center rounded bg-primary/15 text-[9px] font-medium text-primary">
                         {row.productType.slice(0, 2)}
                       </span>
-                      <span className="font-medium">{row.title}</span>
+                      <span className="truncate font-medium text-foreground">{row.title}</span>
                     </button>
                   </td>
-                  <td className="px-2">{row.status}</td>
-                  <td className="px-2 text-right font-mono">{row.variantCount}</td>
-                  <td className="px-2 text-right font-mono">{row.cost == null ? "—" : usd(row.cost)}</td>
-                  <td className="px-2 text-right font-mono">{usd(row.d30.conversionValue)}</td>
-                  <td className="px-2 text-right font-mono">{usd(row.refunds)}</td>
-                  <td className="px-2 text-right font-mono">{row.clicks}</td>
-                  <td className="px-2 text-right font-mono">{row.ctr == null ? "—" : pct(row.ctr * 100)}</td>
-                  <td className="px-2 text-right font-mono">{row.cpc == null ? "—" : usd(row.cpc)}</td>
-                  <WindowCells window={row.d7} />
-                  <WindowCells window={row.d14} />
-                  <WindowCells window={row.d30} />
-                  <td className="px-2 text-right"><Direction value={row.direction} /></td>
+                  {WINDOWS.map((window) => (
+                    <WindowCells key={window.key} window={row[window.key]} />
+                  ))}
+                  <td className="border-l border-border px-1.5 text-right">
+                    <Direction value={row.direction} />
+                  </td>
                 </tr>
                 {open === row.id ? (
                   <tr className="bg-muted/40">
-                    <td colSpan={23} className="px-3 py-2">
+                    <td colSpan={11} className="px-3 py-2 text-[11px] text-muted-foreground">
+                      <p className="mb-1">
+                        {row.status} · {row.variantCount} variants · cost {row.cost == null ? "—" : usd(row.cost)} · refunds {usdShort(row.refunds)}
+                        {` · 30D ${row.d30.impressions.toLocaleString("en-US")} impr, ${row.d30.clicks ?? row.clicks} clicks`}
+                        {` · 14D ${row.d14.impressions.toLocaleString("en-US")} impr`}
+                        {` · 7D ${row.d7.impressions.toLocaleString("en-US")} impr`}
+                      </p>
                       {row.variants.map((variant) => (
-                        <span key={variant.sku} className="mr-4 font-mono text-[11px]">
+                        <span key={variant.sku} className="mr-4 font-mono">
                           {variant.sku} · {variant.title} · {usd(variant.price)} · cost {variant.landedCost == null ? "—" : usd(variant.landedCost)}
                         </span>
                       ))}
@@ -219,17 +278,30 @@ export function AdsTable({ rows, tags }: { rows: AdRow[]; tags: string[] }) {
   );
 }
 
-function Sortable({ label }: { label: string }) {
-  return <th className="sticky top-0 bg-card px-2 py-2 text-left font-medium">{label}</th>;
+function windowTip(window: Window) {
+  const parts = [
+    `Net ${usdShort(window.netRevenue)}`,
+    `Google CV ${usdShort(window.netRevenue)}`,
+    window.platformRoas == null ? "Platform ROAS —" : `Platform ROAS ${window.platformRoas.toFixed(2)}`,
+    `${window.impressions.toLocaleString("en-US")} impressions`,
+  ];
+  if (window.clicks != null) parts.push(`${window.clicks.toLocaleString("en-US")} clicks`);
+  return parts.join(" · ");
 }
 
 function WindowCells({ window }: { window: Window }) {
+  const tip = windowTip(window);
   return (
     <>
-      <td className="p-0 text-right align-middle"><RoasCell value={window.roas} /></td>
-      <td className="px-2 text-right font-mono">{usd(window.spend)}</td>
-      <td className="px-2 text-right font-mono">{usd(window.conversionValue)}</td>
-      <td className="px-2 text-right font-mono">{window.impressions.toLocaleString("en-US")}</td>
+      <td className="border-l border-border px-1.5 py-1 text-right font-mono tabular-nums" title={tip}>
+        {usdShort(window.spend)}
+      </td>
+      <td className="px-1.5 py-1 text-right font-mono tabular-nums" title={tip}>
+        {usdShort(window.netRevenue)}
+      </td>
+      <td className="p-0 text-right align-middle" title={tip}>
+        <RoasCell value={window.roas} />
+      </td>
     </>
   );
 }

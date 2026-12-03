@@ -47,11 +47,11 @@ export default async function OverviewPage({
                 </Link>
               </div>
               <div className="mt-4 grid grid-cols-2 gap-2 md:grid-cols-4 xl:grid-cols-7">
-                <Metric label="Revenue" value={usd(store.totals.revenue)} />
+                <Metric label="Revenue" value={usd(store.totals.revenue)} hint="Net of refunds" />
                 <Metric label="Orders" value={String(store.totals.orders)} />
                 <Metric label="Ad spend" value={usd(store.totals.adSpend)} />
                 <Metric label="Conversion value" value={usd(store.totals.platformConversionValue)} hint="Google Ads" />
-                <Metric label="Blended ROAS" value={roasText(store.totals.roas)} hint="Revenue / spend" tone={roasTone(store.totals.roas)} />
+                <Metric label="Blended ROAS" value={roasText(store.totals.roas)} hint="Net revenue / spend" tone={roasTone(store.totals.roas)} />
                 <Metric label="Platform ROAS" value={roasText(store.totals.platformRoas)} hint="Conversion value / spend" tone={roasTone(store.totals.platformRoas)} />
                 <Metric label="Profit" value={usd(store.totals.profit)} />
               </div>

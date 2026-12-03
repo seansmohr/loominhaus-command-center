@@ -139,6 +139,7 @@ model OrderLine {
   title    String
   quantity Int
   price    Decimal @db.Decimal(12, 2)
+  refunded Decimal @db.Decimal(12, 2) @default(0)
   cogs     Decimal @db.Decimal(12, 2) @default(0)
   order    Order   @relation(fields: [orderId], references: [id], onDelete: Cascade)
 }
