@@ -230,6 +230,7 @@ async function syncShopify(storeId: string): Promise<SyncNote> {
               title: string;
               quantity: number;
               originalUnitPriceSet: { shopMoney: { amount: string } };
+              discountedUnitPriceAfterAllDiscountsSet: { shopMoney: { amount: string } };
             }[];
           };
           refunds: {
@@ -260,7 +261,7 @@ async function syncShopify(storeId: string): Promise<SyncNote> {
             currentTotalPriceSet { shopMoney { amount } }
             totalRefundedSet { shopMoney { amount } }
             shippingAddress { name address1 address2 city provinceCode zip countryCodeV2 }
-            lineItems(first: 50) { nodes { id sku title quantity originalUnitPriceSet { shopMoney { amount } } } }
+            lineItems(first: 50) { nodes { id sku title quantity originalUnitPriceSet { shopMoney { amount } } discountedUnitPriceAfterAllDiscountsSet { shopMoney { amount } } } }
             refunds(first: 20) { refundLineItems(first: 50) { nodes { quantity lineItem { id sku } subtotalSet { shopMoney { amount } } } } }
             fulfillments { status displayStatus createdAt updatedAt trackingInfo { number company } }
           }
@@ -321,7 +322,7 @@ async function syncShopify(storeId: string): Promise<SyncNote> {
           sku: line.sku || "",
           title: line.title,
           quantity: line.quantity,
-          price: line.originalUnitPriceSet.shopMoney.amount,
+          price: line.discountedUnitPriceAfterAllDiscountsSet?.shopMoney.amount ?? line.originalUnitPriceSet.shopMoney.amount,
           refunded: round2(refundedByLine.get(gidTail(line.id)) ?? 0),
         })),
       });

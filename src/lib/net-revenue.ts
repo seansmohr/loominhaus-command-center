@@ -15,7 +15,7 @@ function round2(value: number): number {
 
 export type NetWindows = { d7: number; d14: number; d30: number };
 
-/** Sum Shopify line net revenue (price * qty minus refunds) per product for 7/14/30-day windows. */
+/** Sum Shopify line net revenue (after-discount unit price * qty minus refunds) per product for 7/14/30-day windows. */
 export function netRevenueByProduct<
   T extends { id: string; variants: { sku: string }[] },
   L extends { sku: string; price: unknown; quantity: number; refunded?: unknown },

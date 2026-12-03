@@ -581,4 +581,17 @@ describe("net revenue after refunds", () => {
     const nets = netRevenueByProduct(products, orders, "2026-12-02", "America/Los_Angeles");
     expect(nets.get("noelle")).toEqual({ d7: 0, d14: 0, d30: 0 });
   });
+
+  it("counts a 100% discounted line as zero net even without a refund", () => {
+    expect(lineNetRevenue({ price: 0, quantity: 1, refunded: 0 })).toBe(0);
+    const products = [{ id: "nalu", variants: [{ sku: "nalu4wk9p1" }] }];
+    const orders = [
+      {
+        createdAt: new Date("2026-11-16T21:05:46.000Z"),
+        lines: [{ sku: "NALU4WK9P1", price: 0, quantity: 1, refunded: 0 }],
+      },
+    ];
+    const nets = netRevenueByProduct(products, orders, "2026-12-02", "America/Los_Angeles");
+    expect(nets.get("nalu")).toEqual({ d7: 0, d14: 0, d30: 0 });
+  });
 });
