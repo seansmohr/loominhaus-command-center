@@ -139,6 +139,25 @@ export function normalizeCustomerId(id: string): string {
   return id.replace(/-/g, "").trim();
 }
 
+/** Google Ads customer IDs are 10 digits (dashes optional). */
+export function isGoogleAdsCustomerId(id: string | undefined): boolean {
+  return /^\d{10}$/.test(normalizeCustomerId(id ?? ""));
+}
+
+export function formatGoogleAdsHttpError(status: number, payload: unknown, rawText?: string): string {
+  const batches = Array.isArray(payload) ? payload : payload ? [payload] : [];
+  for (const item of batches) {
+    if (item && typeof item === "object" && "error" in item) {
+      return JSON.stringify((item as { error: unknown }).error).slice(0, 800);
+    }
+  }
+  if (payload && typeof payload === "object" && !Array.isArray(payload)) {
+    return JSON.stringify(payload).slice(0, 800);
+  }
+  if (rawText?.trim()) return rawText.trim().slice(0, 800);
+  return `HTTP ${status}`;
+}
+
 export function normalizeAdsApiVersion(version: string | undefined): string {
   const value = (version || DEFAULT_ADS_API_VERSION).trim();
   return value.startsWith("v") ? value : `v${value}`;
@@ -331,13 +350,18 @@ export async function googleAdsSearch(options: {
       body: JSON.stringify({ query: options.query }),
     },
   );
-  const payload = await response.json().catch(() => null);
+  const rawText = await response.text();
+  let payload: unknown = null;
+  try {
+    payload = rawText ? JSON.parse(rawText) : null;
+  } catch {
+    payload = null;
+  }
   if (!response.ok) {
-    const message =
-      payload && typeof payload === "object" && "error" in payload
-        ? JSON.stringify((payload as { error: unknown }).error).slice(0, 500)
-        : `HTTP ${response.status}`;
-    throw new IntegrationError(`Google Ads query failed: ${message}`, "upstream");
+    throw new IntegrationError(
+      `Google Ads query failed: ${formatGoogleAdsHttpError(response.status, payload, rawText)}`,
+      "upstream",
+    );
   }
   return { rows: parseGoogleAdsStream(payload), operations: 1 };
 }

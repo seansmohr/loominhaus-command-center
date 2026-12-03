@@ -9,6 +9,7 @@ import {
   aggregateByOffer,
   getGoogleAdsAccessToken,
   googleAdsAuthMode,
+  isGoogleAdsCustomerId,
   googleAdsSearch,
   quotaAllows,
   toCampaignDaily,
@@ -388,6 +389,14 @@ async function syncGoogle(storeId: string): Promise<SyncNote> {
       message: `Explorer quota is exhausted for today (${quota.operations} operations recorded).`,
     };
   }
+  if (!isGoogleAdsCustomerId(config.customerId)) {
+    return {
+      source: "google_ads",
+      status: "error",
+      message:
+        "GOOGLE_ADS_CUSTOMER_ID must be the 10-digit Google Ads account number from the Google Ads UI (dashes optional). The value set now is not a customer ID — a service account key id or other hex string will not work.",
+    };
+  }
   const token = await getGoogleAdsAccessToken({ config, cache: prismaTokenCache() });
   const shopping = await googleAdsSearch({
     customerId: config.customerId as string,
@@ -538,12 +547,17 @@ export async function runSync(trigger: "manual" | "cron" | "demo") {
 
   const store = await ensureStore();
   const notes: SyncNote[] = [];
-  for (const task of [() => syncShopify(store.id), () => syncGoogle(store.id), () => syncFulfilz(store.id)]) {
+  const tasks: { source: SyncNote["source"]; run: () => Promise<SyncNote> }[] = [
+    { source: "shopify", run: () => syncShopify(store.id) },
+    { source: "google_ads", run: () => syncGoogle(store.id) },
+    { source: "fulfilz", run: () => syncFulfilz(store.id) },
+  ];
+  for (const task of tasks) {
     try {
-      notes.push(await task());
+      notes.push(await task.run());
     } catch (error) {
       notes.push({
-        source: "sync",
+        source: task.source,
         status: "error",
         message: error instanceof Error ? error.message : "Sync failed",
       });

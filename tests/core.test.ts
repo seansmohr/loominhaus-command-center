@@ -24,9 +24,11 @@ import { answerFromData } from "@/lib/analyst";
 import {
   aggregateByOffer,
   clampSyncMinutes,
+  formatGoogleAdsHttpError,
   googleAdsAuthMode,
   googleAdsHeaders,
   googleAdsSearch,
+  isGoogleAdsCustomerId,
   parseServiceAccountJson,
   quotaAllows,
   signServiceAccountJwt,
@@ -311,6 +313,41 @@ describe("google ads auth and batching", () => {
     expect(row?.d30.clicks).toBe(3);
     expect(row?.d30.impressions).toBe(15);
     expect(result.operations).toBe(1);
+  });
+
+  it("accepts a 10-digit customer id with or without dashes", () => {
+    expect(isGoogleAdsCustomerId("123-456-7890")).toBe(true);
+    expect(isGoogleAdsCustomerId("1234567890")).toBe(true);
+    expect(isGoogleAdsCustomerId("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")).toBe(false);
+    expect(isGoogleAdsCustomerId("")).toBe(false);
+  });
+
+  it("surfaces SearchStream error payloads that are JSON arrays", async () => {
+    const body = [
+      {
+        error: {
+          code: 400,
+          status: "INVALID_ARGUMENT",
+          message: "Request contains an invalid argument.",
+        },
+      },
+    ];
+    expect(formatGoogleAdsHttpError(400, body)).toContain("INVALID_ARGUMENT");
+    const fetchImpl = vi.fn(
+      async () =>
+        new Response(JSON.stringify(body), {
+          status: 400,
+          headers: { "Content-Type": "application/json" },
+        }),
+    );
+    await expect(
+      googleAdsSearch({
+        customerId: "1234567890",
+        accessToken: "token",
+        query: SHOPPING_PERFORMANCE_GAQL,
+        fetchImpl: fetchImpl as unknown as typeof fetch,
+      }),
+    ).rejects.toThrow(/INVALID_ARGUMENT/);
   });
 });
 
