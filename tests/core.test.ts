@@ -18,6 +18,8 @@ import {
 import { classifyShipment } from "@/lib/tracking";
 import { roasTone, usdShort } from "@/lib/format";
 import { lineNetRevenue, netRevenueByProduct, orderNetRevenue } from "@/lib/net-revenue";
+import { allocateLandedCost, isCogsFlagged, landedCostOf, linePaidAmount, normalizeOrderName } from "@/lib/fulfilz-import";
+import { isOpenCsStatus, normalizeCsItemType, parseRundownDate } from "@/lib/cs-rundown";
 import { buildOfferIndex, matchOfferToProduct, parseShopifyOfferId } from "@/lib/offer-id";
 import { resolveDateRange } from "@/lib/date-range";
 import { toCsv } from "@/lib/csv";
@@ -593,5 +595,37 @@ describe("net revenue after refunds", () => {
     ];
     const nets = netRevenueByProduct(products, orders, "2026-12-02", "America/Los_Angeles");
     expect(nets.get("nalu")).toEqual({ d7: 0, d14: 0, d30: 0 });
+  });
+});
+
+describe("Fulfilz landed cost allocation", () => {
+  it("normalizes Shopify order names and sums product, shipping, and fees", () => {
+    expect(normalizeOrderName("12241007")).toBe("#12241007");
+    expect(normalizeOrderName("#12241007")).toBe("#12241007");
+    expect(landedCostOf({ productCost: 10, shippingCost: 2, otherFees: 1 })).toBe(13);
+  });
+
+  it("allocates landed cost by the amount the customer actually paid and flags COGS over 35%", () => {
+    const [first, second] = allocateLandedCost(40, [
+      { sku: "A", price: 60, quantity: 1, refunded: 0 },
+      { sku: "B", price: 20, quantity: 1, refunded: 0 },
+    ]);
+    expect(first.unitCogs).toBe(30);
+    expect(second.unitCogs).toBe(10);
+    expect(isCogsFlagged(40, 80, 35)).toBe(true);
+    expect(isCogsFlagged(20, 80, 35)).toBe(false);
+    expect(linePaidAmount({ price: 38.99, quantity: 1, refunded: 38.99 })).toBe(0);
+  });
+});
+
+describe("Customer Service rundown items", () => {
+  it("parses types and treats unresolved statuses as open", () => {
+    expect(normalizeCsItemType("refund-request")).toBe("refund_request");
+    expect(normalizeCsItemType("nope")).toBeNull();
+    expect(isOpenCsStatus("open")).toBe(true);
+    expect(isOpenCsStatus("pending")).toBe(true);
+    expect(isOpenCsStatus("resolved")).toBe(false);
+    expect(parseRundownDate("2026-12-03")?.toISOString()).toBe("2026-12-03T00:00:00.000Z");
+    expect(parseRundownDate("Dec 3")).toBeNull();
   });
 });

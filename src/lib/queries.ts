@@ -24,6 +24,7 @@ import { titleIssues } from "@/lib/titles";
 import { ALL_TABS } from "@/lib/tabs";
 import { botEnvNames } from "@/lib/bots";
 import { daysInRange, resolveDateRange } from "@/lib/date-range";
+import { isOpenCsStatus } from "@/lib/cs-rundown";
 import { netRevenueByProduct } from "@/lib/net-revenue";
 
 export type Visibility = "demo" | "live" | "blocked";
@@ -246,6 +247,50 @@ function moneyDays(
   }));
 }
 
+
+export async function getFulfilzStatus(storeId?: string) {
+  const snapshot = await prisma.fulfilzSnapshot.findFirst({
+    where: storeId ? { storeId } : {},
+    orderBy: { capturedAt: "desc" },
+  });
+  if (!snapshot) return null;
+  return {
+    balance: num(snapshot.balance),
+    capturedAt: snapshot.capturedAt.toISOString(),
+    importedAt: snapshot.createdAt.toISOString(),
+  };
+}
+
+export async function getCsRundownFeed(storeId?: string) {
+  const rundowns = await prisma.csRundown.findMany({
+    where: storeId ? { storeId } : {},
+    include: { items: true },
+    orderBy: { date: "desc" },
+    take: 30,
+  });
+  const mapped = rundowns.map((row) => ({
+    id: row.id,
+    date: row.date.toISOString().slice(0, 10),
+    summary: row.summary,
+    items: row.items.map((item) => ({
+      id: item.id,
+      type: item.type,
+      customer: item.customer,
+      orderName: item.orderName,
+      status: item.status,
+      note: item.note,
+      link: item.link,
+      open: isOpenCsStatus(item.status),
+    })),
+    openItems: row.items.filter((item) => isOpenCsStatus(item.status)).length,
+  }));
+  return {
+    latest: mapped[0] ?? null,
+    history: mapped.slice(1),
+    openItems: mapped[0]?.openItems ?? 0,
+  };
+}
+
 export async function getOverview(params: { range?: string | null; from?: string | null; to?: string | null } = {}) {
   const data = await catalog();
   const timeZone = data.stores[0]?.timezone ?? "America/Los_Angeles";
@@ -284,12 +329,16 @@ export async function getOverview(params: { range?: string | null; from?: string
       },
     };
   });
+  const fulfilz = await getFulfilzStatus(data.stores[0]?.id);
+  const cs = await getCsRundownFeed(data.stores[0]?.id);
   return {
     visibility: data.visibility,
     today,
     minDate: windowStart(today, ADS_HISTORY_DAYS),
     range,
     cards,
+    fulfilz,
+    cs,
   };
 }
 
@@ -440,7 +489,8 @@ export async function getTracking() {
       };
     }),
   );
-  return { visibility: data.visibility, settings: data.settings.tracking, orders };
+  const cs = await getCsRundownFeed(data.stores[0]?.id);
+  return { visibility: data.visibility, settings: data.settings.tracking, orders, cs };
 }
 
 export async function getCogs() {
@@ -468,10 +518,12 @@ export async function getCogs() {
         variantId: proposal.variantId,
       })),
   );
+  const fulfilzStatus = await getFulfilzStatus(data.stores[0]?.id);
   return {
     visibility: data.visibility,
     maxPercent: data.settings.cogs.maxPercent,
-    fulfilz: integrationSummary().fulfilz,
+    fulfilz: integrationSummary().fulfilz || fulfilzStatus != null,
+    fulfilzStatus,
     variants,
     proposals,
   };

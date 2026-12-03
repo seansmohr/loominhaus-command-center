@@ -8,6 +8,7 @@ const OPEN = [
   /^\/api\/bots\/[^/]+\/reply$/,
   /^\/api\/webhooks\/shopify$/,
   /^\/api\/cron\/sync$/,
+  /^\/api\/import\//,
 ];
 
 export function proxy(request: NextRequest) {

@@ -3,7 +3,7 @@ import { DateRangePicker } from "@/components/date-range-picker";
 import { TrendChart } from "@/components/charts";
 import { getOverview } from "@/lib/queries";
 import { parseDateRangeParams } from "@/lib/date-range";
-import { usd, roasText, roasTone } from "@/lib/format";
+import { usd, roasText, roasTone, dateTime } from "@/lib/format";
 import Link from "next/link";
 
 export const dynamic = "force-dynamic";
@@ -54,6 +54,16 @@ export default async function OverviewPage({
                 <Metric label="Blended ROAS" value={roasText(store.totals.roas)} hint="Net revenue / spend" tone={roasTone(store.totals.roas)} />
                 <Metric label="Platform ROAS" value={roasText(store.totals.platformRoas)} hint="Conversion value / spend" tone={roasTone(store.totals.platformRoas)} />
                 <Metric label="Profit" value={usd(store.totals.profit)} />
+              </div>
+              <div className="mt-3 flex flex-wrap items-baseline gap-x-6 gap-y-1 text-sm text-muted-foreground">
+                <p>
+                  Fulfilz balance {data.fulfilz ? usd(data.fulfilz.balance) : "—"}
+                  {data.fulfilz ? ` · last Fulfilz sync ${dateTime(data.fulfilz.capturedAt)} PT` : " · no Fulfilz import yet. Manual entry and CSV still work on the COGS tab."}
+                </p>
+                <Link href="/tracking" className="hover:text-foreground">
+                  Customer Service open items {data.cs.openItems}
+                  {data.cs.latest ? ` · rundown ${data.cs.latest.date}` : ""}
+                </Link>
               </div>
               <div className="mt-4">
                 <TrendChart

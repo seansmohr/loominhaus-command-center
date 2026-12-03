@@ -22,6 +22,7 @@ import {
 import { buildOfferIndex, matchOfferToProduct } from "@/lib/offer-id";
 import { getShopifyAccessToken, normalizeShopDomain, shopifyAuthMode } from "@/lib/shopify-auth";
 import { getSupplier } from "@/lib/supplier";
+import { reapplyAllFulfilzCosts } from "@/lib/fulfilz-import";
 import { round2 } from "@/lib/calculations";
 
 type SyncNote = { source: string; status: "success" | "skipped" | "error"; message: string };
@@ -343,6 +344,7 @@ async function syncShopify(storeId: string): Promise<SyncNote> {
     cursor = data.orders.pageInfo.endCursor;
   }
 
+  await reapplyAllFulfilzCosts(storeId);
   await rebuildDailyFromOrders(storeId);
   return {
     source: "shopify",
@@ -545,10 +547,21 @@ async function syncGoogle(storeId: string, timeZone: string): Promise<SyncNote> 
 async function syncFulfilz(storeId: string): Promise<SyncNote> {
   const supplier = getSupplier();
   if (!supplier.configured()) {
+    const last = await prisma.fulfilzSnapshot.findFirst({
+      where: { storeId },
+      orderBy: { capturedAt: "desc" },
+    });
+    if (last) {
+      return {
+        source: "fulfilz",
+        status: "success",
+        message: `Fulfilz costs last imported ${last.capturedAt.toISOString()}. Balance ${last.balance}. There is no Fulfilz API; costs arrive via POST /api/import/fulfilz.`,
+      };
+    }
     return {
       source: "fulfilz",
       status: "skipped",
-      message: "Fulfilz is not connected. Enter costs manually or import a CSV.",
+      message: "Fulfilz is not connected. Enter costs manually, import a CSV, or POST /api/import/fulfilz.",
     };
   }
   const rows = await supplier.fetchLandedCosts();

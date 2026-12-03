@@ -1,7 +1,7 @@
 import { DemoBanner, PageIntro } from "@/components/blocks";
 import { CostForm, CsvImport, DecideButtons } from "@/components/actions";
 import { getCogs } from "@/lib/queries";
-import { pct, usd } from "@/lib/format";
+import { dateTime, pct, usd } from "@/lib/format";
 
 export const dynamic = "force-dynamic";
 
@@ -11,10 +11,11 @@ export default async function CogsPage() {
     <div>
       <PageIntro
         title="COGS"
-        lede={`Landed cost by variant. Anything over ${data.maxPercent}% of the sale price gets a suggested price. Shopify is updated only after you approve. Fulfilz is ${data.fulfilz ? "connected" : "not connected — use manual entry or CSV"}.`}
+        lede={`Landed cost by variant. Anything over ${data.maxPercent}% of the sale price gets a suggested price. Shopify is updated only after you approve. ${data.fulfilzStatus ? `Fulfilz balance ${usd(data.fulfilzStatus.balance)} · last Fulfilz sync ${dateTime(data.fulfilzStatus.capturedAt)} PT.` : data.fulfilz ? "Fulfilz API is configured." : "No Fulfilz import yet — use manual entry or CSV as a backup."}`}
       />
       <DemoBanner visibility={data.visibility} />
       <div className="mb-4 max-w-xl">
+        <p className="mb-2 text-xs text-muted-foreground">Manual entry and CSV import still work as a backup if Fulfilz has not sent a cost yet.</p>
         <CsvImport />
       </div>
       <div className="overflow-auto rounded-xl ring-1 ring-foreground/10">

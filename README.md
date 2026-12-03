@@ -70,6 +70,7 @@ The app listens on Railway's `PORT`.
 | `APP_BASE_URL` | The public https origin of this service, no trailing slash. Bots use it to build `reply_url`. |
 | `SYNC_INTERVAL_MINUTES` | `30` to `60`. Values outside that range are clamped. Default 45. |
 | `CRON_SECRET` | Any long random string. Send it as a bearer token from Railway cron. |
+| `IMPORT_TOKEN` | Bearer token for `POST /api/import/fulfilz` and `POST /api/import/cs-rundown`. Falls back to `CRON_SECRET` if unset. |
 
 ### Shopify
 
