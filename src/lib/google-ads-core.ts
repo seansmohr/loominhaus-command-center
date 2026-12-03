@@ -11,8 +11,24 @@ export const DEFAULT_SYNC_MINUTES = 45;
 export const GOOGLE_TOKEN_BUFFER_MS = 5 * 60 * 1000;
 export const DEFAULT_ADS_API_VERSION = "v26";
 
-/** One GAQL report for every product, broken out by day. Not one call per product. */
-export const SHOPPING_PERFORMANCE_GAQL = `
+/** Calendar date in the store timezone. UTC would shift "today" after 4pm PT. */
+export function storeToday(timeZone = "America/Los_Angeles", now = new Date()): string {
+  return new Intl.DateTimeFormat("en-CA", {
+    timeZone,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).format(now);
+}
+
+function dateRangeClause(today: string, days: number): string {
+  const start = windowStart(today, days);
+  return `segments.date >= '${start}' AND segments.date <= '${today}'`;
+}
+
+/** One GAQL report for every product, broken out by day, including today. */
+export function shoppingPerformanceGaql(today: string, days = 30): string {
+  return `
 SELECT
   segments.date,
   segments.product_item_id,
@@ -22,11 +38,13 @@ SELECT
   metrics.cost_micros,
   metrics.conversions_value
 FROM shopping_performance_view
-WHERE segments.date DURING LAST_30_DAYS
+WHERE ${dateRangeClause(today, days)}
 `.trim();
+}
 
-/** Account spend and conversion value by day, summed across campaigns in one query. */
-export const CAMPAIGN_DAILY_GAQL = `
+/** Account spend and conversion value by day, including today. */
+export function campaignDailyGaql(today: string, days = 30): string {
+  return `
 SELECT
   segments.date,
   campaign.id,
@@ -35,8 +53,9 @@ SELECT
   metrics.cost_micros,
   metrics.conversions_value
 FROM campaign
-WHERE segments.date DURING LAST_30_DAYS
+WHERE ${dateRangeClause(today, days)}
 `.trim();
+}
 
 export type ServiceAccountKey = {
   client_email: string;

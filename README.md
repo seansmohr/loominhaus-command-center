@@ -47,7 +47,7 @@ The app listens on Railway's `PORT`.
 ## What is enforced
 
 - Price changes, title changes, and zombie archives are proposals. Shopify is called only after Approve. Reject writes nothing. In demo mode the Shopify client is a mock, so a demo deploy cannot edit the live catalog.
-- Google Ads sync waits at least 30 minutes and at most 60. Each sync is two GAQL reports (`shopping_performance_view` and `campaign`) for `LAST_30_DAYS`, then the 7/14/30 windows are summed locally. Keyword Planner is a separate manual button and counts as one more operation. Explorer access is about 2,880 operations a day; the app stops Ads calls when the recorded count would pass that.
+- Google Ads sync waits at least 30 minutes and at most 60. Each sync is two GAQL reports (`shopping_performance_view` and `campaign`) for today in the store timezone plus the previous 29 days, then the 7/14/30 windows are summed locally. Shopping offer ids are matched to Shopify products by `shopify_US_product_variant`, SKU, or variant id. Keyword Planner is a separate manual button and counts as one more operation. Explorer access is about 2,880 operations a day; the app stops Ads calls when the recorded count would pass that.
 - Offer ids shaped `shopify_US_<productId>_<variantId>` map onto Shopify variants.
 - Bot messages `POST` JSON `{ conversation_id, message, from: "dashboard", reply_url }` with `X-Loominhaus-Signature` set to the hex HMAC-SHA256 of the raw body. The bot answers `POST /api/bots/<key>/reply` with `Authorization: Bearer <secret>`.
 - Session cookies are httpOnly. `/api/health`, `/api/auth/login`, the signed bot reply route, the Shopify webhook, and the cron route are the only unauthenticated endpoints. The webhook and cron use their own secrets.

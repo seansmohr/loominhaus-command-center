@@ -16,7 +16,7 @@ import {
   suggestPrice,
 } from "@/lib/calculations";
 import { classifyShipment } from "@/lib/tracking";
-import { parseShopifyOfferId } from "@/lib/offer-id";
+import { buildOfferIndex, matchOfferToProduct, parseShopifyOfferId } from "@/lib/offer-id";
 import { toCsv } from "@/lib/csv";
 import { suggestTitle, titleIssues } from "@/lib/titles";
 import { canAccess } from "@/lib/permissions";
@@ -32,7 +32,9 @@ import {
   parseServiceAccountJson,
   quotaAllows,
   signServiceAccountJwt,
-  SHOPPING_PERFORMANCE_GAQL,
+  campaignDailyGaql,
+  shoppingPerformanceGaql,
+  storeToday,
   toShoppingRows,
 } from "@/lib/google-ads-core";
 import { getShopifyAccessToken, shopifyAuthMode, shopifyTokenEndpoint } from "@/lib/shopify-auth";
@@ -166,7 +168,23 @@ describe("store math", () => {
       productId: "1001",
       variantId: "10011",
     });
+    expect(parseShopifyOfferId("shopify_us_1001_10011")).toEqual({
+      country: "US",
+      productId: "1001",
+      variantId: "10011",
+    });
     expect(parseShopifyOfferId("not-an-offer")).toBeNull();
+    const products = [
+      { id: "dani", shopifyProductId: "111", title: "Dani", variants: [{ sku: "skuwall0820", shopifyVariantId: "222" }] },
+      { id: "nalu", shopifyProductId: "333", title: "Nalu", variants: [{ sku: "Nalu4WK9P1", shopifyVariantId: "444" }] },
+    ];
+    const index = buildOfferIndex(products);
+    expect(matchOfferToProduct("skuwall0820", index)?.id).toBe("dani");
+    expect(matchOfferToProduct("SKUWALL0820", index)?.id).toBe("dani");
+    expect(matchOfferToProduct("nalu4wk9p1", index)?.id).toBe("nalu");
+    expect(matchOfferToProduct("shopify_US_111_222", index)?.id).toBe("dani");
+    expect(matchOfferToProduct("444", index)?.id).toBe("nalu");
+    expect(matchOfferToProduct("unknown-sku", index)).toBeNull();
   });
 });
 
@@ -279,8 +297,13 @@ describe("google ads auth and batching", () => {
     expect(clampSyncMinutes(15)).toBe(30);
     expect(clampSyncMinutes(90)).toBe(60);
     expect(quotaAllows(2879, 2)).toBe(false);
-    expect(SHOPPING_PERFORMANCE_GAQL).toContain("segments.date DURING LAST_30_DAYS");
-    expect(SHOPPING_PERFORMANCE_GAQL).not.toContain("WHERE segments.product_item_id =");
+    const query = shoppingPerformanceGaql("2026-12-02");
+    expect(query).toContain("segments.date >= '2026-11-03'");
+    expect(query).toContain("segments.date <= '2026-12-02'");
+    expect(query).not.toContain("LAST_30_DAYS");
+    expect(query).not.toContain("WHERE segments.product_item_id =");
+    expect(campaignDailyGaql("2026-12-02")).toContain("segments.date <= '2026-12-02'");
+    expect(storeToday("America/Los_Angeles", new Date("2026-12-03T02:31:00.000Z"))).toBe("2026-12-02");
   });
 
   it("sends one searchStream and rolls daily rows into 7, 14, and 30 day windows", async () => {
@@ -301,7 +324,7 @@ describe("google ads auth and batching", () => {
     const result = await googleAdsSearch({
       customerId: "123-456-7890",
       accessToken: "token",
-      query: SHOPPING_PERFORMANCE_GAQL,
+      query: shoppingPerformanceGaql("2026-12-02"),
       fetchImpl: fetchImpl as unknown as typeof fetch,
     });
     const init = (fetchImpl.mock.calls[0] as unknown as [string, RequestInit])[1];
@@ -344,7 +367,7 @@ describe("google ads auth and batching", () => {
       googleAdsSearch({
         customerId: "1234567890",
         accessToken: "token",
-        query: SHOPPING_PERFORMANCE_GAQL,
+        query: shoppingPerformanceGaql("2026-12-02"),
         fetchImpl: fetchImpl as unknown as typeof fetch,
       }),
     ).rejects.toThrow(/INVALID_ARGUMENT/);

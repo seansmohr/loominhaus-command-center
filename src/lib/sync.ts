@@ -2,20 +2,22 @@ import { prisma, prismaTokenCache } from "@/lib/db";
 import { env, googleAdsConfigFromEnv, isDemoMode, shopifyConfigFromEnv } from "@/lib/env";
 import { IntegrationError } from "@/lib/errors";
 import {
-  CAMPAIGN_DAILY_GAQL,
   EXPLORER_DAILY_OPERATION_LIMIT,
   MIN_SYNC_MINUTES,
-  SHOPPING_PERFORMANCE_GAQL,
   aggregateByOffer,
+  campaignDailyGaql,
   getGoogleAdsAccessToken,
   googleAdsAuthMode,
   isGoogleAdsCustomerId,
   googleAdsSearch,
   quotaAllows,
+  shoppingPerformanceGaql,
+  storeToday,
   toCampaignDaily,
   toShoppingRows,
+  type WindowMetrics,
 } from "@/lib/google-ads-core";
-import { parseShopifyOfferId } from "@/lib/offer-id";
+import { buildOfferIndex, matchOfferToProduct } from "@/lib/offer-id";
 import { getShopifyAccessToken, normalizeShopDomain, shopifyAuthMode } from "@/lib/shopify-auth";
 import { getSupplier } from "@/lib/supplier";
 import { round2 } from "@/lib/calculations";
@@ -361,7 +363,7 @@ async function rebuildDailyFromOrders(storeId: string) {
   }
 }
 
-async function syncGoogle(storeId: string): Promise<SyncNote> {
+async function syncGoogle(storeId: string, timeZone: string): Promise<SyncNote> {
   const config = googleAdsConfigFromEnv();
   const mode = googleAdsAuthMode(config);
   if (mode === "unconfigured") {
@@ -398,47 +400,53 @@ async function syncGoogle(storeId: string): Promise<SyncNote> {
     };
   }
   const token = await getGoogleAdsAccessToken({ config, cache: prismaTokenCache() });
+  const today = storeToday(timeZone || "America/Los_Angeles");
   const shopping = await googleAdsSearch({
     customerId: config.customerId as string,
     loginCustomerId: config.loginCustomerId,
     accessToken: token.accessToken,
-    query: SHOPPING_PERFORMANCE_GAQL,
+    query: shoppingPerformanceGaql(today),
     apiVersion: config.apiVersion,
   });
   const campaigns = await googleAdsSearch({
     customerId: config.customerId as string,
     loginCustomerId: config.loginCustomerId,
     accessToken: token.accessToken,
-    query: CAMPAIGN_DAILY_GAQL,
+    query: campaignDailyGaql(today),
     apiVersion: config.apiVersion,
   });
-  const today = new Date().toISOString().slice(0, 10);
   const byOffer = aggregateByOffer(toShoppingRows(shopping.rows), today);
   const products = await prisma.product.findMany({
     where: { storeId },
     include: { variants: true },
   });
-  const variantByShopify = new Map(
-    products.flatMap((product) =>
-      product.variants.map((variant) => [`${product.shopifyProductId}:${variant.shopifyVariantId}`, product] as const),
-    ),
-  );
+  const index = buildOfferIndex(products);
+  const empty = (): WindowMetrics => ({ spend: 0, conversionValue: 0, clicks: 0, impressions: 0 });
+  const byProduct = new Map<string, { d7: WindowMetrics; d14: WindowMetrics; d30: WindowMetrics }>();
   let matched = 0;
   for (const [offerId, windows] of byOffer) {
-    const parsed = parseShopifyOfferId(offerId);
-    if (!parsed) continue;
-    const product = variantByShopify.get(`${parsed.productId}:${parsed.variantId}`);
+    const product = matchOfferToProduct(offerId, index);
     if (!product) continue;
     matched += 1;
+    const current = byProduct.get(product.id) ?? { d7: empty(), d14: empty(), d30: empty() };
+    for (const key of ["d7", "d14", "d30"] as const) {
+      current[key].spend += windows[key].spend;
+      current[key].conversionValue += windows[key].conversionValue;
+      current[key].clicks += windows[key].clicks;
+      current[key].impressions += windows[key].impressions;
+    }
+    byProduct.set(product.id, current);
+  }
+  for (const [productId, windows] of byProduct) {
     for (const [windowDays, metric] of [
       [7, windows.d7],
       [14, windows.d14],
       [30, windows.d30],
     ] as const) {
       await prisma.productAdMetric.upsert({
-        where: { productId_windowDays: { productId: product.id, windowDays } },
+        where: { productId_windowDays: { productId, windowDays } },
         create: {
-          productId: product.id,
+          productId,
           windowDays,
           spend: round2(metric.spend),
           conversionValue: round2(metric.conversionValue),
@@ -492,7 +500,7 @@ async function syncGoogle(storeId: string): Promise<SyncNote> {
   return {
     source: "google_ads",
     status: "success",
-    message: `Ran 2 GAQL reports (shopping_performance_view and campaign, LAST_30_DAYS) via ${token.mode === "service_account" ? "service account" : "OAuth refresh token"}. Matched ${matched} offer ids. Operations today: ${quota.operations + operations} / ${EXPLORER_DAILY_OPERATION_LIMIT}.`,
+    message: `Ran 2 GAQL reports (shopping_performance_view and campaign, ${today} and the 29 days before it) via ${token.mode === "service_account" ? "service account" : "OAuth refresh token"}. Matched ${matched} of ${byOffer.size} offer ids to Shopify products. Operations today: ${quota.operations + operations} / ${EXPLORER_DAILY_OPERATION_LIMIT}.`,
   };
 }
 
@@ -549,7 +557,7 @@ export async function runSync(trigger: "manual" | "cron" | "demo") {
   const notes: SyncNote[] = [];
   const tasks: { source: SyncNote["source"]; run: () => Promise<SyncNote> }[] = [
     { source: "shopify", run: () => syncShopify(store.id) },
-    { source: "google_ads", run: () => syncGoogle(store.id) },
+    { source: "google_ads", run: () => syncGoogle(store.id, store.timezone) },
     { source: "fulfilz", run: () => syncFulfilz(store.id) },
   ];
   for (const task of tasks) {
