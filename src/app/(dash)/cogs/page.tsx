@@ -1,0 +1,54 @@
+import { DemoBanner, PageIntro } from "@/components/blocks";
+import { CostForm, CsvImport, DecideButtons } from "@/components/actions";
+import { getCogs } from "@/lib/queries";
+import { pct, usd } from "@/lib/format";
+
+export const dynamic = "force-dynamic";
+
+export default async function CogsPage() {
+  const data = await getCogs();
+  return (
+    <div>
+      <PageIntro
+        title="COGS"
+        lede={`Landed cost by variant. Anything over ${data.maxPercent}% of the sale price gets a suggested price. Shopify is updated only after you approve. Fulfilz is ${data.fulfilz ? "connected" : "not connected — use manual entry or CSV"}.`}
+      />
+      <DemoBanner visibility={data.visibility} />
+      <div className="mb-4 max-w-xl">
+        <CsvImport />
+      </div>
+      <div className="overflow-auto rounded-xl ring-1 ring-foreground/10">
+        <table className="w-full text-sm">
+          <thead className="text-xs text-muted-foreground">
+            <tr>
+              {["Product", "SKU", "Price", "Landed", "COGS", "Source", "Suggested", "Approval", "Manual"].map((label) => (
+                <th key={label} className="px-2 py-2 text-left">{label}</th>
+              ))}
+            </tr>
+          </thead>
+          <tbody>
+            {data.variants.map((variant) => {
+              const proposal = data.proposals.find((item) => item.variantId === variant.id);
+              return (
+                <tr key={variant.id} className={`border-t border-border/60 ${variant.flagged ? "bg-red-500/10" : ""}`}>
+                  <td className="px-2 py-1">{variant.productTitle} / {variant.title}</td>
+                  <td className="px-2 py-1 font-mono text-xs">{variant.sku}</td>
+                  <td className="px-2 py-1 font-mono">{usd(variant.price)}</td>
+                  <td className="px-2 py-1 font-mono">{variant.landedCost == null ? "—" : usd(variant.landedCost)}</td>
+                  <td className="px-2 py-1 font-mono">{pct(variant.cogsPercent)}</td>
+                  <td className="px-2 py-1">{variant.costSource ?? "—"}</td>
+                  <td className="px-2 py-1 font-mono">{variant.suggestedPrice == null || !variant.flagged ? "—" : usd(variant.suggestedPrice)}</td>
+                  <td className="px-2 py-1">
+                    {proposal?.status === "pending" ? <DecideButtons id={proposal.id} /> : proposal ? proposal.status : "—"}
+                    {proposal?.error ? <p className="text-xs text-destructive">{proposal.error}</p> : null}
+                  </td>
+                  <td className="px-2 py-1"><CostForm variantId={variant.id} /></td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  );
+}

@@ -1,0 +1,455 @@
+import { createVerify, generateKeyPairSync } from "crypto";
+import { describe, expect, it, vi } from "vitest";
+import { decideProposal, type ApprovalRepository, type StoredProposal } from "@/lib/approvals";
+import { MockShopifyClient } from "@/lib/shopify";
+import { IntegrationError } from "@/lib/errors";
+import {
+  cogsPercent,
+  cpc,
+  ctr,
+  isZombie,
+  paymentFees,
+  productCheckFlags,
+  profitFigures,
+  roas,
+  roasDirection,
+  suggestPrice,
+} from "@/lib/calculations";
+import { classifyShipment } from "@/lib/tracking";
+import { parseShopifyOfferId } from "@/lib/offer-id";
+import { toCsv } from "@/lib/csv";
+import { suggestTitle, titleIssues } from "@/lib/titles";
+import { canAccess } from "@/lib/permissions";
+import { answerFromData } from "@/lib/analyst";
+import {
+  aggregateByOffer,
+  clampSyncMinutes,
+  googleAdsAuthMode,
+  googleAdsHeaders,
+  googleAdsSearch,
+  parseServiceAccountJson,
+  quotaAllows,
+  signServiceAccountJwt,
+  SHOPPING_PERFORMANCE_GAQL,
+  toShoppingRows,
+} from "@/lib/google-ads-core";
+import { getShopifyAccessToken, shopifyAuthMode, shopifyTokenEndpoint } from "@/lib/shopify-auth";
+import { memoryTokenCache } from "@/lib/token-cache";
+import { authorizeBearer, postToBot, recordBotReply, signPayload, verifySignature } from "@/lib/bots";
+
+const thresholds = {
+  minSpendWithoutSales: 40,
+  roasDropPercent: 15,
+  maxCpc: 1.25,
+  minClicks: 20,
+  minSpend: 25,
+  improveRoasBelow: 2,
+};
+
+describe("store math", () => {
+  it("computes ROAS, CPC, CTR, and direction", () => {
+    expect(roas(2880, 640)).toBeCloseTo(4.5);
+    expect(roas(10, 0)).toBeNull();
+    expect(cpc(210, 70)).toBeCloseTo(3);
+    expect(ctr(50, 1000)).toBeCloseTo(0.05);
+    expect(roasDirection(4.5, 3)).toBe("up");
+    expect(roasDirection(1.2, 3.2)).toBe("down");
+    expect(roasDirection(2.02, 2)).toBe("flat");
+    expect(roasDirection(null, 2)).toBe("unknown");
+  });
+
+  it("flags COGS, suggests a price at or under the target, and builds profit", () => {
+    expect(cogsPercent(96, 234.99)).toBeGreaterThan(35);
+    const price = suggestPrice(50, 35);
+    expect(price).toBe(142.99);
+    expect(cogsPercent(50, price as number)).toBeLessThanOrEqual(35);
+    expect(suggestPrice(100, 35)).toBe(285.99);
+    const fees = paymentFees(100, 2, 0.029, 0.3);
+    expect(fees).toBeCloseTo(3.5);
+    expect(profitFigures({ revenue: 100, cogs: 30, adSpend: 20, fees, refunds: 5 }).profit).toBeCloseTo(41.5);
+  });
+
+  it("applies zombie and product-check rules", () => {
+    const now = new Date("2026-12-02T12:00:00Z");
+    expect(
+      isZombie({
+        status: "ACTIVE",
+        publishedAt: new Date("2026-10-01T12:00:00Z"),
+        spend30: 0,
+        impressions30: 0,
+        now,
+        minLiveDays: 21,
+        maxSpend: 0,
+        maxImpressions: 0,
+      }),
+    ).toBe(true);
+    expect(
+      isZombie({
+        status: "DRAFT",
+        publishedAt: new Date("2026-10-01T12:00:00Z"),
+        spend30: 0,
+        impressions30: 0,
+        now,
+        minLiveDays: 21,
+        maxSpend: 0,
+        maxImpressions: 0,
+      }),
+    ).toBe(false);
+    expect(
+      productCheckFlags(
+        { spend30: 92, conversionValue30: 0, clicks30: 80, roas7: null, roas30: null, cpc30: 1.1 },
+        thresholds,
+      ),
+    ).toEqual(["spend_without_sales"]);
+    expect(
+      productCheckFlags(
+        { spend30: 240, conversionValue30: 768, clicks30: 200, roas7: 1.2, roas30: 3.2, cpc30: 1.2 },
+        thresholds,
+      ),
+    ).toContain("dropping_roas");
+    expect(
+      productCheckFlags(
+        { spend30: 210, conversionValue30: 420, clicks30: 70, roas7: 2, roas30: 2, cpc30: 3 },
+        thresholds,
+      ),
+    ).toContain("high_cpc");
+    expect(
+      productCheckFlags(
+        { spend30: 110, conversionValue30: 132, clicks30: 150, roas7: 1.2, roas30: 1.2, cpc30: 0.73 },
+        thresholds,
+      ),
+    ).toContain("improve");
+  });
+
+  it("classifies the supply chain and offer ids", () => {
+    const settings = { stuckDays: 5, expiredDays: 12, failedAttempts: 1 };
+    expect(
+      classifyShipment(
+        { shipmentStatus: "in_transit", hasTracking: true, daysSinceUpdate: 8, deliveryAttempts: 0, awaitingPickup: false, fulfilled: true },
+        settings,
+      ),
+    ).toBe("stuck");
+    expect(
+      classifyShipment(
+        { shipmentStatus: "in_transit", hasTracking: true, daysSinceUpdate: 16, deliveryAttempts: 0, awaitingPickup: false, fulfilled: true },
+        settings,
+      ),
+    ).toBe("expired");
+    expect(
+      classifyShipment(
+        { shipmentStatus: "attempted_delivery", hasTracking: true, daysSinceUpdate: 1, deliveryAttempts: 2, awaitingPickup: false, fulfilled: true },
+        settings,
+      ),
+    ).toBe("failed_attempt");
+    expect(
+      classifyShipment(
+        { shipmentStatus: "exception", hasTracking: true, daysSinceUpdate: 1, deliveryAttempts: 0, awaitingPickup: false, fulfilled: true },
+        settings,
+      ),
+    ).toBe("exception");
+    expect(
+      classifyShipment(
+        { shipmentStatus: null, hasTracking: false, daysSinceUpdate: null, deliveryAttempts: 0, awaitingPickup: true, fulfilled: false },
+        settings,
+      ),
+    ).toBe("pickup");
+    expect(
+      classifyShipment(
+        { shipmentStatus: null, hasTracking: false, daysSinceUpdate: null, deliveryAttempts: 0, awaitingPickup: false, fulfilled: true },
+        settings,
+      ),
+    ).toBe("missing_tracking");
+    expect(parseShopifyOfferId("shopify_US_1001_10011")).toEqual({
+      country: "US",
+      productId: "1001",
+      variantId: "10011",
+    });
+    expect(parseShopifyOfferId("not-an-offer")).toBeNull();
+  });
+});
+
+describe("titles and permissions", () => {
+  it("rejects stuffing and builds one relevant addition", () => {
+    expect(titleIssues("BEST pendant pendant pendant light SALE")).toEqual(
+      expect.arrayContaining([expect.stringMatching(/promotional/i), expect.stringMatching(/Repeats/)]),
+    );
+    expect(titleIssues("A".repeat(151))).toContain("Longer than 150 characters");
+    const suggestion = suggestTitle({
+      currentTitle: "Lucienne Glass Pendant for Kitchen Islands with LED",
+      productType: "Pendant",
+      keywords: [
+        { keyword: "kitchen island pendant", avgMonthlySearches: 8100 },
+        { keyword: "black pendant light black pendant", avgMonthlySearches: 100 },
+      ],
+    });
+    expect(suggestion.title.length).toBeLessThanOrEqual(150);
+    expect(titleIssues(suggestion.title)).toEqual([]);
+    expect(suggestion.reasoning.join(" ")).toMatch(/8,100/);
+    const ariane = suggestTitle({
+      currentTitle: "Ariane Nordic Pendant for Kitchens with Slim Rod",
+      productType: "Pendant",
+      tags: ["pendant", "kitchen"],
+      keywords: [
+        { keyword: "black pendant light", avgMonthlySearches: 9000 },
+        { keyword: "kitchen island pendant", avgMonthlySearches: 8100 },
+      ],
+    });
+    expect(ariane.title.toLowerCase()).not.toContain("black");
+    expect(ariane.reasoning.join(" ")).toMatch(/would claim black/);
+    expect(canAccess("owner", [], "cogs")).toBe(true);
+    expect(canAccess("member", [{ tabKey: "ads", allowed: true }], "ads")).toBe(true);
+    expect(canAccess("member", [{ tabKey: "ads", allowed: true }], "cogs")).toBe(false);
+  });
+});
+
+describe("shopify client credentials", () => {
+  it("uses the admin token override and never calls Shopify", async () => {
+    const fetchImpl = vi.fn();
+    const token = await getShopifyAccessToken({
+      config: { adminToken: "static-token", clientId: "id", clientSecret: "secret", shopDomain: "ds2rih-0h.myshopify.com" },
+      cache: memoryTokenCache(),
+      fetchImpl: fetchImpl as unknown as typeof fetch,
+    });
+    expect(token.source).toBe("admin_token");
+    expect(fetchImpl).not.toHaveBeenCalled();
+    expect(shopifyAuthMode({ clientId: "a", clientSecret: "b", shopDomain: "ds2rih-0h" })).toBe("client_credentials");
+  });
+
+  it("requests a client-credentials token, caches it, and refreshes before expiry", async () => {
+    const fetchImpl = vi.fn(async () =>
+      new Response(JSON.stringify({ access_token: "shpat_new", expires_in: 86399, scope: "read_products,write_products" }), { status: 200 }),
+    );
+    const cache = memoryTokenCache();
+    const first = await getShopifyAccessToken({
+      config: { clientId: "cid", clientSecret: "csecret", shopDomain: "https://ds2rih-0h.myshopify.com/admin" },
+      cache,
+      fetchImpl: fetchImpl as unknown as typeof fetch,
+      now: 1_000,
+    });
+    expect(shopifyTokenEndpoint("ds2rih-0h")).toBe("https://ds2rih-0h.myshopify.com/admin/oauth/access_token");
+    const [url, init] = fetchImpl.mock.calls[0] as unknown as [string, RequestInit];
+    expect(url).toBe("https://ds2rih-0h.myshopify.com/admin/oauth/access_token");
+    expect(String(init.body)).toContain("grant_type=client_credentials");
+    expect(String(init.body)).not.toContain("scope=");
+    expect(first.accessToken).toBe("shpat_new");
+    await getShopifyAccessToken({
+      config: { clientId: "cid", clientSecret: "csecret", shopDomain: "ds2rih-0h.myshopify.com" },
+      cache,
+      fetchImpl: fetchImpl as unknown as typeof fetch,
+      now: 2_000,
+    });
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+    await getShopifyAccessToken({
+      config: { clientId: "cid", clientSecret: "csecret", shopDomain: "ds2rih-0h.myshopify.com" },
+      cache,
+      fetchImpl: fetchImpl as unknown as typeof fetch,
+      now: first.expiresAt! - 60_000,
+    });
+    expect(fetchImpl).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe("google ads auth and batching", () => {
+  const { privateKey, publicKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
+  const pem = privateKey.export({ type: "pkcs8", format: "pem" }).toString();
+  const json = JSON.stringify({
+    type: "service_account",
+    client_email: "ads@loominhaus.iam.gserviceaccount.com",
+    private_key: pem,
+    project_id: "loominhaus",
+  });
+
+  it("prefers the service account, ignores a developer token, and signs a JWT without sub", async () => {
+    expect(googleAdsAuthMode({ serviceAccountJson: json, clientId: "c", clientSecret: "s", refreshToken: "r", customerId: "123-456-7890" })).toBe("service_account");
+    expect(parseServiceAccountJson(Buffer.from(json).toString("base64")).client_email).toContain("gserviceaccount.com");
+    const jwt = signServiceAccountJwt(parseServiceAccountJson(json), 1_700_000_000);
+    const [header, payload, signature] = jwt.split(".");
+    const verifier = createVerify("RSA-SHA256");
+    verifier.update(`${header}.${payload}`);
+    expect(verifier.verify(publicKey, Buffer.from(signature, "base64url"))).toBe(true);
+    const claims = JSON.parse(Buffer.from(payload, "base64url").toString());
+    expect(claims.scope).toBe("https://www.googleapis.com/auth/adwords");
+    expect(claims.sub).toBeUndefined();
+    const headers = googleAdsHeaders({ accessToken: "ya29.token", loginCustomerId: "123-456-7890" });
+    expect(headers.Authorization).toBe("Bearer ya29.token");
+    expect(headers["login-customer-id"]).toBe("1234567890");
+    expect(headers).not.toHaveProperty("developer-token");
+    expect(clampSyncMinutes(15)).toBe(30);
+    expect(clampSyncMinutes(90)).toBe(60);
+    expect(quotaAllows(2879, 2)).toBe(false);
+    expect(SHOPPING_PERFORMANCE_GAQL).toContain("segments.date DURING LAST_30_DAYS");
+    expect(SHOPPING_PERFORMANCE_GAQL).not.toContain("WHERE segments.product_item_id =");
+  });
+
+  it("sends one searchStream and rolls daily rows into 7, 14, and 30 day windows", async () => {
+    const fetchImpl = vi.fn(async () =>
+      new Response(
+        JSON.stringify([
+          {
+            results: [
+              { segments: { date: "2026-12-02", productItemId: "shopify_US_1001_10011" }, metrics: { impressions: "10", clicks: "2", costMicros: "2000000", conversionsValue: 8 } },
+              { segments: { date: "2026-11-20", productItemId: "shopify_US_1001_10011" }, metrics: { impressions: "5", clicks: "1", costMicros: "1000000", conversionsValue: 3 } },
+              { segments: { date: "2026-10-01", productItemId: "shopify_US_1001_10011" }, metrics: { impressions: "9", clicks: "1", costMicros: "1000000", conversionsValue: 1 } },
+            ],
+          },
+        ]),
+        { status: 200 },
+      ),
+    );
+    const result = await googleAdsSearch({
+      customerId: "123-456-7890",
+      accessToken: "token",
+      query: SHOPPING_PERFORMANCE_GAQL,
+      fetchImpl: fetchImpl as unknown as typeof fetch,
+    });
+    const init = (fetchImpl.mock.calls[0] as unknown as [string, RequestInit])[1];
+    expect(init.headers).not.toHaveProperty("developer-token");
+    expect((fetchImpl.mock.calls[0] as unknown as [string])[0]).toContain("/customers/1234567890/googleAds:searchStream");
+    const aggregated = aggregateByOffer(toShoppingRows(result.rows), "2026-12-02");
+    const row = aggregated.get("shopify_US_1001_10011");
+    expect(row?.d7.clicks).toBe(2);
+    expect(row?.d30.clicks).toBe(3);
+    expect(row?.d30.impressions).toBe(15);
+    expect(result.operations).toBe(1);
+  });
+});
+
+describe("approvals and bots", () => {
+  function memoryRepo(proposal: StoredProposal) {
+    const state: ApprovalRepository & {
+      proposal: StoredProposal;
+      changes: unknown[];
+      price?: number;
+      title?: string;
+      archived: boolean;
+    } = {
+      proposal: { ...proposal },
+      changes: [],
+      archived: false,
+      async getProposal() {
+        return state.proposal;
+      },
+      async markProposal(_id, patch) {
+        state.proposal = { ...state.proposal, status: patch.status };
+      },
+      async setVariantPrice(_id, price) {
+        state.price = price;
+      },
+      async setProductTitle(_id, title) {
+        state.title = title;
+      },
+      async archiveProduct() {
+        state.archived = true;
+      },
+      async addChange(entry) {
+        state.changes.push(entry);
+      },
+    };
+    return state;
+  }
+
+  const base: StoredProposal = {
+    id: "p1",
+    storeId: "s1",
+    type: "price",
+    status: "pending",
+    productId: "prod",
+    variantId: "var",
+    shopifyProductId: "1003",
+    shopifyVariantId: "10031",
+    productTitle: "Helene",
+    currentValue: "234.99",
+    proposedValue: "274.99",
+    reasoning: "COGS is over 35%.",
+  };
+
+  it("writes price, title, and archive only after approval", async () => {
+    const shopify = new MockShopifyClient();
+    const repo = memoryRepo(base);
+    const approved = await decideProposal(repo, shopify, { id: "p1", action: "approve", actor: "owner" });
+    expect(approved.ok).toBe(true);
+    expect(shopify.calls[0]).toMatchObject({ method: "updateVariantPrice", args: ["1003", "10031", "274.99"] });
+    expect(repo.price).toBe(274.99);
+    expect(repo.changes).toHaveLength(1);
+
+    const rejectedRepo = memoryRepo({ ...base, id: "p2", type: "title", proposedValue: "New title" });
+    const rejectShopify = new MockShopifyClient();
+    await decideProposal(rejectedRepo, rejectShopify, { id: "p2", action: "reject", actor: "owner" });
+    expect(rejectShopify.calls).toHaveLength(0);
+
+    const failing = new MockShopifyClient();
+    failing.archiveProduct = async () => {
+      throw new IntegrationError("Shopify is not connected", "not_connected");
+    };
+    const zombieRepo = memoryRepo({ ...base, type: "zombie", proposedValue: "ARCHIVED" });
+    const failed = await decideProposal(zombieRepo, failing, { id: "p1", action: "approve", actor: "owner" });
+    expect(failed.ok).toBe(false);
+    if (!failed.ok) expect(failed.status).toBe(409);
+    expect(zombieRepo.archived).toBe(false);
+  });
+
+  it("signs outbound webhooks and accepts a bearer reply", async () => {
+    const payload = {
+      conversation_id: "c1",
+      message: "Check yesterday's ROAS",
+      from: "dashboard" as const,
+      reply_url: "https://desk.example/api/bots/ads/reply",
+    };
+    const body = JSON.stringify(payload);
+    const signature = signPayload(body, "secret");
+    expect(verifySignature(body, signature, "secret")).toBe(true);
+    expect(verifySignature(body, signature, "other")).toBe(false);
+    const fetchImpl = vi.fn(async () => new Response("ok", { status: 202 }));
+    await postToBot({ webhookUrl: "https://bot.example/hook", secret: "secret", payload, fetchImpl: fetchImpl as unknown as typeof fetch });
+    const init = (fetchImpl.mock.calls[0] as unknown as [string, RequestInit])[1];
+    expect((init.headers as Record<string, string>)["X-Loominhaus-Signature"]).toBe(signPayload(String(init.body), "secret"));
+    expect(authorizeBearer("Bearer secret", "secret")).toBe(true);
+    expect(authorizeBearer("Bearer nope", "secret")).toBe(false);
+    const messages: { id: string; conversationId: string; role: "bot"; body: string; status: string }[] = [];
+    const saved = await recordBotReply(
+      {
+        async conversationExists() {
+          return true;
+        },
+        async addMessage(message) {
+          const row = { id: "m1", ...message } as (typeof messages)[number];
+          messages.push(row);
+          return row;
+        },
+      },
+      { conversationId: "c1", message: "ROAS is 3.2" },
+    );
+    expect(saved.ok).toBe(true);
+    expect(messages[0].body).toBe("ROAS is 3.2");
+  });
+
+  it("answers the analyst from supplied figures only", () => {
+    const text = answerFromData("how is roas", {
+      storeName: "LoominHaus",
+      demo: true,
+      revenue7: 1000,
+      adSpend7: 250,
+      roas7: 4,
+      roas30: 3,
+      profit7: 400,
+      refunds7: 40,
+      zombies: ["Colette"],
+      highCogs: [],
+      spendWithoutSales: [],
+      dropping: ["Elise"],
+      highCpc: [],
+      stuck: 1,
+      pendingTitles: 2,
+      pendingPrices: 1,
+    });
+    expect(text).toContain("4.00");
+    expect(text).toContain("Elise");
+    expect(text).toContain("demo snapshots");
+  });
+});
+
+describe("csv", () => {
+  it("escapes quotes and commas", () => {
+    expect(toCsv([{ name: 'He said "hi"', city: "A, B" }])).toBe('name,city\n"He said ""hi""","A, B"');
+  });
+});

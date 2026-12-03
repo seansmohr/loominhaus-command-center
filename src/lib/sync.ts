@@ -1,0 +1,572 @@
+import { prisma, prismaTokenCache } from "@/lib/db";
+import { env, googleAdsConfigFromEnv, isDemoMode, shopifyConfigFromEnv } from "@/lib/env";
+import { IntegrationError } from "@/lib/errors";
+import {
+  CAMPAIGN_DAILY_GAQL,
+  EXPLORER_DAILY_OPERATION_LIMIT,
+  MIN_SYNC_MINUTES,
+  SHOPPING_PERFORMANCE_GAQL,
+  aggregateByOffer,
+  getGoogleAdsAccessToken,
+  googleAdsAuthMode,
+  googleAdsSearch,
+  quotaAllows,
+  toCampaignDaily,
+  toShoppingRows,
+} from "@/lib/google-ads-core";
+import { parseShopifyOfferId } from "@/lib/offer-id";
+import { getShopifyAccessToken, normalizeShopDomain, shopifyAuthMode } from "@/lib/shopify-auth";
+import { getSupplier } from "@/lib/supplier";
+import { round2 } from "@/lib/calculations";
+
+type SyncNote = { source: string; status: "success" | "skipped" | "error"; message: string };
+
+function gidTail(id: string): string {
+  const parts = id.split("/");
+  return parts[parts.length - 1] || id;
+}
+
+async function quotaToday(): Promise<{ date: string; operations: number }> {
+  const today = new Date().toISOString().slice(0, 10);
+  const row = await prisma.setting.findUnique({ where: { key: "googleAdsQuota" } });
+  const value = (row?.value ?? {}) as { date?: string; operations?: number };
+  if (value.date !== today) return { date: today, operations: 0 };
+  return { date: today, operations: Number(value.operations ?? 0) };
+}
+
+async function saveQuota(date: string, operations: number) {
+  await prisma.setting.upsert({
+    where: { key: "googleAdsQuota" },
+    create: { key: "googleAdsQuota", value: { date, operations } },
+    update: { value: { date, operations } },
+  });
+}
+
+async function ensureStore() {
+  const domain = shopifyConfigFromEnv().shopDomain
+    ? normalizeShopDomain(shopifyConfigFromEnv().shopDomain as string)
+    : "ds2rih-0h.myshopify.com";
+  return prisma.store.upsert({
+    where: { myshopifyDomain: domain },
+    create: {
+      slug: "loominhaus",
+      name: "LoominHaus",
+      domain: "loominhaus.com",
+      myshopifyDomain: domain,
+      currency: "USD",
+      country: "US",
+      timezone: "America/Los_Angeles",
+    },
+    update: {},
+  });
+}
+
+async function shopifyGraphql<T>(query: string, variables: Record<string, unknown>): Promise<T> {
+  const config = shopifyConfigFromEnv();
+  const token = await getShopifyAccessToken({ config, cache: prismaTokenCache() });
+  const shop = normalizeShopDomain(config.shopDomain as string);
+  const response = await fetch(`https://${shop}/admin/api/${config.apiVersion}/graphql.json`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      "X-Shopify-Access-Token": token.accessToken,
+    },
+    body: JSON.stringify({ query, variables }),
+  });
+  const json = (await response.json()) as { data?: T; errors?: { message: string }[] };
+  if (!response.ok || json.errors?.length) {
+    throw new IntegrationError(
+      json.errors?.map((error) => error.message).join("; ") || `Shopify sync failed (${response.status})`,
+      "upstream",
+    );
+  }
+  return json.data as T;
+}
+
+async function syncShopify(storeId: string): Promise<SyncNote> {
+  const config = shopifyConfigFromEnv();
+  if (shopifyAuthMode(config) === "unconfigured") {
+    return {
+      source: "shopify",
+      status: "skipped",
+      message: "Shopify is not connected. Add the Dev Dashboard client id and secret, or SHOPIFY_ADMIN_TOKEN.",
+    };
+  }
+  let cursor: string | null = null;
+  let productCount = 0;
+  for (let page = 0; page < 8; page += 1) {
+    const data: {
+      products: {
+        pageInfo: { hasNextPage: boolean; endCursor: string | null };
+        nodes: {
+          id: string;
+          title: string;
+          handle: string;
+          status: string;
+          productType: string;
+          tags: string[];
+          vendor: string;
+          publishedAt: string | null;
+          variants: {
+            nodes: {
+              id: string;
+              sku: string | null;
+              title: string;
+              price: string;
+              compareAtPrice: string | null;
+              inventoryQuantity: number | null;
+            }[];
+          };
+        }[];
+      };
+    } = await shopifyGraphql(
+      `query Products($cursor: String) {
+        products(first: 50, after: $cursor) {
+          pageInfo { hasNextPage endCursor }
+          nodes {
+            id title handle status productType tags vendor publishedAt
+            variants(first: 50) {
+              nodes { id sku title price compareAtPrice inventoryQuantity }
+            }
+          }
+        }
+      }`,
+      { cursor },
+    );
+    for (const node of data.products.nodes) {
+      const shopifyProductId = gidTail(node.id);
+      const product = await prisma.product.upsert({
+        where: { storeId_shopifyProductId: { storeId, shopifyProductId } },
+        create: {
+          storeId,
+          shopifyProductId,
+          title: node.title,
+          handle: node.handle,
+          status: node.status,
+          productType: node.productType || "Uncategorized",
+          tags: node.tags,
+          vendor: node.vendor || "LoominHaus",
+          publishedAt: node.publishedAt ? new Date(node.publishedAt) : null,
+        },
+        update: {
+          title: node.title,
+          handle: node.handle,
+          status: node.status,
+          productType: node.productType || "Uncategorized",
+          tags: node.tags,
+          vendor: node.vendor || "LoominHaus",
+          publishedAt: node.publishedAt ? new Date(node.publishedAt) : null,
+        },
+      });
+      for (const variant of node.variants.nodes) {
+        const shopifyVariantId = gidTail(variant.id);
+        const existing = await prisma.variant.findUnique({
+          where: { productId_shopifyVariantId: { productId: product.id, shopifyVariantId } },
+        });
+        const data = {
+          sku: variant.sku || shopifyVariantId,
+          title: variant.title,
+          price: variant.price,
+          compareAtPrice: variant.compareAtPrice,
+          inventoryQty: variant.inventoryQuantity ?? 0,
+        };
+        if (existing) {
+          await prisma.variant.update({ where: { id: existing.id }, data });
+        } else {
+          await prisma.variant.create({
+            data: { productId: product.id, shopifyVariantId, ...data },
+          });
+        }
+      }
+      productCount += 1;
+    }
+    if (!data.products.pageInfo.hasNextPage) break;
+    cursor = data.products.pageInfo.endCursor;
+  }
+
+  cursor = null;
+  let orderCount = 0;
+  for (let page = 0; page < 8; page += 1) {
+    const data: {
+      orders: {
+        pageInfo: { hasNextPage: boolean; endCursor: string | null };
+        nodes: {
+          id: string;
+          name: string;
+          email: string | null;
+          createdAt: string;
+          displayFinancialStatus: string | null;
+          displayFulfillmentStatus: string;
+          currentTotalPriceSet: { shopMoney: { amount: string } };
+          totalRefundedSet: { shopMoney: { amount: string } };
+          shippingAddress: {
+            name: string | null;
+            address1: string | null;
+            address2: string | null;
+            city: string | null;
+            provinceCode: string | null;
+            zip: string | null;
+            countryCodeV2: string | null;
+          } | null;
+          lineItems: {
+            nodes: {
+              sku: string | null;
+              title: string;
+              quantity: number;
+              originalUnitPriceSet: { shopMoney: { amount: string } };
+            }[];
+          };
+          fulfillments: {
+            status: string;
+            displayStatus: string | null;
+            createdAt: string;
+            updatedAt: string;
+            trackingInfo: { number: string | null; company: string | null }[];
+          }[];
+        }[];
+      };
+    } = await shopifyGraphql(
+      `query Orders($cursor: String) {
+        orders(first: 40, after: $cursor, sortKey: CREATED_AT, reverse: true) {
+          pageInfo { hasNextPage endCursor }
+          nodes {
+            id name email createdAt displayFinancialStatus displayFulfillmentStatus
+            currentTotalPriceSet { shopMoney { amount } }
+            totalRefundedSet { shopMoney { amount } }
+            shippingAddress { name address1 address2 city provinceCode zip countryCodeV2 }
+            lineItems(first: 20) { nodes { sku title quantity originalUnitPriceSet { shopMoney { amount } } } }
+            fulfillments { status displayStatus createdAt updatedAt trackingInfo { number company } }
+          }
+        }
+      }`,
+      { cursor },
+    );
+    for (const node of data.orders.nodes) {
+      const shopifyOrderId = gidTail(node.id);
+      const address = node.shippingAddress;
+      const order = await prisma.order.upsert({
+        where: { storeId_shopifyOrderId: { storeId, shopifyOrderId } },
+        create: {
+          storeId,
+          shopifyOrderId,
+          name: node.name,
+          email: node.email,
+          createdAt: new Date(node.createdAt),
+          financialStatus: node.displayFinancialStatus ?? "UNKNOWN",
+          fulfillmentStatus: node.displayFulfillmentStatus,
+          total: node.currentTotalPriceSet.shopMoney.amount,
+          refunded: node.totalRefundedSet.shopMoney.amount,
+          shippingName: address?.name,
+          address1: address?.address1,
+          address2: address?.address2,
+          city: address?.city,
+          province: address?.provinceCode,
+          zip: address?.zip,
+          country: address?.countryCodeV2,
+        },
+        update: {
+          financialStatus: node.displayFinancialStatus ?? "UNKNOWN",
+          fulfillmentStatus: node.displayFulfillmentStatus,
+          total: node.currentTotalPriceSet.shopMoney.amount,
+          refunded: node.totalRefundedSet.shopMoney.amount,
+          shippingName: address?.name,
+          address1: address?.address1,
+          address2: address?.address2,
+          city: address?.city,
+          province: address?.provinceCode,
+          zip: address?.zip,
+          country: address?.countryCodeV2,
+        },
+      });
+      await prisma.orderLine.deleteMany({ where: { orderId: order.id } });
+      await prisma.fulfillment.deleteMany({ where: { orderId: order.id } });
+      await prisma.orderLine.createMany({
+        data: node.lineItems.nodes.map((line) => ({
+          orderId: order.id,
+          sku: line.sku || "",
+          title: line.title,
+          quantity: line.quantity,
+          price: line.originalUnitPriceSet.shopMoney.amount,
+        })),
+      });
+      await prisma.fulfillment.createMany({
+        data: node.fulfillments.map((fulfillment) => ({
+          orderId: order.id,
+          status: fulfillment.status,
+          shipmentStatus: fulfillment.displayStatus?.toLowerCase() ?? null,
+          trackingNumber: fulfillment.trackingInfo[0]?.number ?? null,
+          trackingCompany: fulfillment.trackingInfo[0]?.company ?? null,
+          createdAt: new Date(fulfillment.createdAt),
+          updatedAt: new Date(fulfillment.updatedAt),
+        })),
+      });
+      orderCount += 1;
+    }
+    if (!data.orders.pageInfo.hasNextPage) break;
+    cursor = data.orders.pageInfo.endCursor;
+  }
+
+  await rebuildDailyFromOrders(storeId);
+  return {
+    source: "shopify",
+    status: "success",
+    message: `Pulled ${productCount} products and ${orderCount} orders with one paged GraphQL sync.`,
+  };
+}
+
+async function rebuildDailyFromOrders(storeId: string) {
+  const since = new Date();
+  since.setUTCDate(since.getUTCDate() - 29);
+  const orders = await prisma.order.findMany({
+    where: { storeId, createdAt: { gte: since } },
+    include: { lines: true },
+  });
+  const byDay = new Map<string, typeof orders>();
+  for (const order of orders) {
+    const key = order.createdAt.toISOString().slice(0, 10);
+    byDay.set(key, [...(byDay.get(key) ?? []), order]);
+  }
+  for (const [key, dayOrders] of byDay) {
+    const revenue = round2(dayOrders.reduce((sum, order) => sum + Number(order.total), 0));
+    const refunds = round2(dayOrders.reduce((sum, order) => sum + Number(order.refunded), 0));
+    const cogs = round2(
+      dayOrders.reduce(
+        (sum, order) => sum + order.lines.reduce((lineSum, line) => lineSum + Number(line.cogs) * line.quantity, 0),
+        0,
+      ),
+    );
+    const fees = round2(revenue * 0.029 + dayOrders.length * 0.3);
+    const existing = await prisma.dailyStat.findUnique({
+      where: { storeId_date: { storeId, date: new Date(`${key}T00:00:00.000Z`) } },
+    });
+    const data = {
+      revenue,
+      orders: dayOrders.length,
+      refunds,
+      cogs,
+      fees,
+      sessions: existing?.sessions ?? Math.max(dayOrders.length * 40, 1),
+      conversionRate: existing?.sessions
+        ? dayOrders.length / existing.sessions
+        : dayOrders.length / Math.max(dayOrders.length * 40, 1),
+      adSpend: existing?.adSpend ?? 0,
+      platformConversionValue: existing?.platformConversionValue ?? 0,
+    };
+    await prisma.dailyStat.upsert({
+      where: { storeId_date: { storeId, date: new Date(`${key}T00:00:00.000Z`) } },
+      create: { storeId, date: new Date(`${key}T00:00:00.000Z`), ...data },
+      update: data,
+    });
+  }
+}
+
+async function syncGoogle(storeId: string): Promise<SyncNote> {
+  const config = googleAdsConfigFromEnv();
+  const mode = googleAdsAuthMode(config);
+  if (mode === "unconfigured") {
+    return {
+      source: "google_ads",
+      status: "skipped",
+      message:
+        "Google Ads is not connected. Add a service account JSON and customer id. A developer token is not used.",
+    };
+  }
+  const last = await prisma.setting.findUnique({ where: { key: "googleAdsLastSync" } });
+  const lastMs = typeof last?.value === "string" ? Date.parse(last.value) : 0;
+  if (lastMs && Date.now() - lastMs < MIN_SYNC_MINUTES * 60 * 1000) {
+    return {
+      source: "google_ads",
+      status: "skipped",
+      message: `Google Ads was pulled ${Math.round((Date.now() - lastMs) / 60000)} minutes ago. Explorer access is about ${EXPLORER_DAILY_OPERATION_LIMIT.toLocaleString("en-US")} operations a day, so the next Ads sync waits until 30 minutes have passed.`,
+    };
+  }
+  const quota = await quotaToday();
+  if (!quotaAllows(quota.operations, 2)) {
+    return {
+      source: "google_ads",
+      status: "skipped",
+      message: `Explorer quota is exhausted for today (${quota.operations} operations recorded).`,
+    };
+  }
+  const token = await getGoogleAdsAccessToken({ config, cache: prismaTokenCache() });
+  const shopping = await googleAdsSearch({
+    customerId: config.customerId as string,
+    loginCustomerId: config.loginCustomerId,
+    accessToken: token.accessToken,
+    query: SHOPPING_PERFORMANCE_GAQL,
+    apiVersion: config.apiVersion,
+  });
+  const campaigns = await googleAdsSearch({
+    customerId: config.customerId as string,
+    loginCustomerId: config.loginCustomerId,
+    accessToken: token.accessToken,
+    query: CAMPAIGN_DAILY_GAQL,
+    apiVersion: config.apiVersion,
+  });
+  const today = new Date().toISOString().slice(0, 10);
+  const byOffer = aggregateByOffer(toShoppingRows(shopping.rows), today);
+  const products = await prisma.product.findMany({
+    where: { storeId },
+    include: { variants: true },
+  });
+  const variantByShopify = new Map(
+    products.flatMap((product) =>
+      product.variants.map((variant) => [`${product.shopifyProductId}:${variant.shopifyVariantId}`, product] as const),
+    ),
+  );
+  let matched = 0;
+  for (const [offerId, windows] of byOffer) {
+    const parsed = parseShopifyOfferId(offerId);
+    if (!parsed) continue;
+    const product = variantByShopify.get(`${parsed.productId}:${parsed.variantId}`);
+    if (!product) continue;
+    matched += 1;
+    for (const [windowDays, metric] of [
+      [7, windows.d7],
+      [14, windows.d14],
+      [30, windows.d30],
+    ] as const) {
+      await prisma.productAdMetric.upsert({
+        where: { productId_windowDays: { productId: product.id, windowDays } },
+        create: {
+          productId: product.id,
+          windowDays,
+          spend: round2(metric.spend),
+          conversionValue: round2(metric.conversionValue),
+          clicks: metric.clicks,
+          impressions: metric.impressions,
+        },
+        update: {
+          spend: round2(metric.spend),
+          conversionValue: round2(metric.conversionValue),
+          clicks: metric.clicks,
+          impressions: metric.impressions,
+          capturedAt: new Date(),
+        },
+      });
+    }
+  }
+  for (const day of toCampaignDaily(campaigns.rows)) {
+    const date = new Date(`${day.date}T00:00:00.000Z`);
+    const existing = await prisma.dailyStat.findUnique({
+      where: { storeId_date: { storeId, date } },
+    });
+    await prisma.dailyStat.upsert({
+      where: { storeId_date: { storeId, date } },
+      create: {
+        storeId,
+        date,
+        revenue: 0,
+        orders: 0,
+        refunds: 0,
+        cogs: 0,
+        fees: 0,
+        sessions: 0,
+        conversionRate: 0,
+        adSpend: round2(day.spend),
+        platformConversionValue: round2(day.conversionValue),
+      },
+      update: {
+        adSpend: round2(day.spend),
+        platformConversionValue: round2(day.conversionValue),
+        revenue: existing?.revenue,
+      },
+    });
+  }
+  const operations = shopping.operations + campaigns.operations;
+  await saveQuota(quota.date, quota.operations + operations);
+  await prisma.setting.upsert({
+    where: { key: "googleAdsLastSync" },
+    create: { key: "googleAdsLastSync", value: new Date().toISOString() },
+    update: { value: new Date().toISOString() },
+  });
+  return {
+    source: "google_ads",
+    status: "success",
+    message: `Ran 2 GAQL reports (shopping_performance_view and campaign, LAST_30_DAYS) via ${token.mode === "service_account" ? "service account" : "OAuth refresh token"}. Matched ${matched} offer ids. Operations today: ${quota.operations + operations} / ${EXPLORER_DAILY_OPERATION_LIMIT}.`,
+  };
+}
+
+async function syncFulfilz(storeId: string): Promise<SyncNote> {
+  const supplier = getSupplier();
+  if (!supplier.configured()) {
+    return {
+      source: "fulfilz",
+      status: "skipped",
+      message: "Fulfilz is not connected. Enter costs manually or import a CSV.",
+    };
+  }
+  const rows = await supplier.fetchLandedCosts();
+  let updated = 0;
+  for (const row of rows) {
+    const result = await prisma.variant.updateMany({
+      where: { sku: row.sku, product: { storeId } },
+      data: { landedCost: row.landedCost, costSource: "fulfilz" },
+    });
+    updated += result.count;
+  }
+  return {
+    source: "fulfilz",
+    status: "success",
+    message: `Updated landed cost on ${updated} variants from Fulfilz.`,
+  };
+}
+
+export async function runSync(trigger: "manual" | "cron" | "demo") {
+  const started = new Date();
+  if (isDemoMode()) {
+    const run = await prisma.syncRun.create({
+      data: {
+        source: trigger,
+        status: "success",
+        message: "Demo mode is on, so this sync did not call Shopify, Google Ads, or Fulfilz.",
+        startedAt: started,
+        finishedAt: new Date(),
+      },
+    });
+    return { id: run.id, status: "success" as const, notes: [run.message] };
+  }
+  const origin = await prisma.setting.findUnique({ where: { key: "dataOrigin" } });
+  if (origin?.value === "demo") {
+    const message =
+      "Demo snapshots are still in the database. Clear them from Admin before a live sync so seeded numbers are not mixed with the store.";
+    await prisma.syncRun.create({
+      data: { source: trigger, status: "skipped", message, startedAt: started, finishedAt: new Date() },
+    });
+    return { id: "", status: "skipped" as const, notes: [message] };
+  }
+
+  const store = await ensureStore();
+  const notes: SyncNote[] = [];
+  for (const task of [() => syncShopify(store.id), () => syncGoogle(store.id), () => syncFulfilz(store.id)]) {
+    try {
+      notes.push(await task());
+    } catch (error) {
+      notes.push({
+        source: "sync",
+        status: "error",
+        message: error instanceof Error ? error.message : "Sync failed",
+      });
+    }
+  }
+  const ok = notes.some((note) => note.status === "success");
+  if (ok) {
+    await prisma.setting.upsert({
+      where: { key: "dataOrigin" },
+      create: { key: "dataOrigin", value: "live" },
+      update: { value: "live" },
+    });
+  }
+  const message = notes.map((note) => `${note.source}: ${note.message}`).join("\n");
+  const run = await prisma.syncRun.create({
+    data: {
+      storeId: store.id,
+      source: trigger,
+      status: notes.some((note) => note.status === "error") ? "error" : "success",
+      message,
+      startedAt: started,
+      finishedAt: new Date(),
+    },
+  });
+  return { id: run.id, status: run.status, notes: notes.map((note) => note.message) };
+}

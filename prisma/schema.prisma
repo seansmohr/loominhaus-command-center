@@ -1,0 +1,307 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+model Store {
+  id              String          @id @default(cuid())
+  slug            String          @unique
+  name            String
+  domain          String
+  myshopifyDomain String          @unique
+  currency        String          @default("USD")
+  country         String          @default("US")
+  timezone        String          @default("America/Los_Angeles")
+  createdAt       DateTime        @default(now())
+  products        Product[]
+  orders          Order[]
+  dailyStats      DailyStat[]
+  changes         ChangeLog[]
+  issues          Issue[]
+  syncRuns        SyncRun[]
+  proposals       Proposal[]
+  notes           CompetitorNote[]
+}
+
+model Product {
+  id               String            @id @default(cuid())
+  storeId          String
+  shopifyProductId String
+  title            String
+  handle           String
+  status           String
+  productType      String
+  tags             String[]
+  vendor           String            @default("LoominHaus")
+  publishedAt      DateTime?
+  adDays           Int               @default(0)
+  createdAt        DateTime          @default(now())
+  updatedAt        DateTime          @updatedAt
+  store            Store             @relation(fields: [storeId], references: [id], onDelete: Cascade)
+  variants         Variant[]
+  metrics          ProductAdMetric[]
+
+  @@unique([storeId, shopifyProductId])
+  @@index([storeId, status])
+}
+
+model Variant {
+  id               String   @id @default(cuid())
+  productId        String
+  shopifyVariantId String
+  sku              String
+  title            String
+  price            Decimal  @db.Decimal(12, 2)
+  compareAtPrice   Decimal? @db.Decimal(12, 2)
+  inventoryQty     Int      @default(0)
+  landedCost       Decimal? @db.Decimal(12, 2)
+  costSource       String?
+  product          Product  @relation(fields: [productId], references: [id], onDelete: Cascade)
+
+  @@unique([productId, shopifyVariantId])
+  @@index([sku])
+}
+
+model ProductAdMetric {
+  id              String   @id @default(cuid())
+  productId       String
+  windowDays      Int
+  spend           Decimal  @db.Decimal(12, 2)
+  conversionValue Decimal  @db.Decimal(12, 2)
+  clicks          Int
+  impressions     Int
+  refunds         Decimal  @db.Decimal(12, 2) @default(0)
+  capturedAt      DateTime @default(now())
+  product         Product  @relation(fields: [productId], references: [id], onDelete: Cascade)
+
+  @@unique([productId, windowDays])
+}
+
+model DailyStat {
+  id                      String   @id @default(cuid())
+  storeId                 String
+  date                    DateTime @db.Date
+  revenue                 Decimal  @db.Decimal(12, 2)
+  orders                  Int
+  refunds                 Decimal  @db.Decimal(12, 2)
+  adSpend                 Decimal  @db.Decimal(12, 2)
+  cogs                    Decimal  @db.Decimal(12, 2)
+  fees                    Decimal  @db.Decimal(12, 2)
+  sessions                Int
+  conversionRate          Decimal  @db.Decimal(8, 4)
+  platformConversionValue Decimal  @db.Decimal(12, 2) @default(0)
+  store                   Store    @relation(fields: [storeId], references: [id], onDelete: Cascade)
+
+  @@unique([storeId, date])
+}
+
+model Order {
+  id                 String        @id @default(cuid())
+  storeId            String
+  shopifyOrderId     String
+  name               String
+  email              String?
+  createdAt          DateTime
+  financialStatus    String
+  fulfillmentStatus  String
+  total              Decimal       @db.Decimal(12, 2)
+  refunded           Decimal       @db.Decimal(12, 2) @default(0)
+  currency           String        @default("USD")
+  shippingName       String?
+  address1           String?
+  address2           String?
+  city               String?
+  province           String?
+  zip                String?
+  country            String?
+  addressStatus      String        @default("unchecked")
+  addressMessage     String?
+  addressSource      String?
+  cannotFulfill      Boolean       @default(false)
+  cannotFulfillNote  String?
+  awaitingPickup     Boolean       @default(false)
+  store              Store         @relation(fields: [storeId], references: [id], onDelete: Cascade)
+  lines              OrderLine[]
+  fulfillments       Fulfillment[]
+
+  @@unique([storeId, shopifyOrderId])
+  @@index([storeId, createdAt])
+}
+
+model OrderLine {
+  id       String  @id @default(cuid())
+  orderId  String
+  sku      String
+  title    String
+  quantity Int
+  price    Decimal @db.Decimal(12, 2)
+  cogs     Decimal @db.Decimal(12, 2) @default(0)
+  order    Order   @relation(fields: [orderId], references: [id], onDelete: Cascade)
+}
+
+model Fulfillment {
+  id               String   @id @default(cuid())
+  orderId          String
+  status           String
+  trackingNumber   String?
+  trackingCompany  String?
+  shipmentStatus   String?
+  deliveryAttempts Int      @default(0)
+  updatedAt        DateTime
+  createdAt        DateTime
+  order            Order    @relation(fields: [orderId], references: [id], onDelete: Cascade)
+}
+
+model Issue {
+  id           String    @id @default(cuid())
+  storeId      String
+  type         String
+  status       String    @default("pending")
+  title        String
+  detail       String
+  orderName    String?
+  productTitle String?
+  createdAt    DateTime  @default(now())
+  resolvedAt   DateTime?
+  store        Store     @relation(fields: [storeId], references: [id], onDelete: Cascade)
+
+  @@index([storeId, type, status])
+}
+
+model ChangeLog {
+  id          String   @id @default(cuid())
+  storeId     String
+  source      String
+  title       String
+  description String
+  occurredAt  DateTime
+  createdAt   DateTime @default(now())
+  store       Store    @relation(fields: [storeId], references: [id], onDelete: Cascade)
+
+  @@index([storeId, occurredAt])
+}
+
+model Proposal {
+  id               String    @id @default(cuid())
+  storeId          String
+  type             String
+  status           String    @default("pending")
+  productId        String
+  variantId        String?
+  shopifyProductId String
+  shopifyVariantId String?
+  productTitle     String
+  currentValue     String
+  proposedValue    String
+  reasoning        String
+  shopifyWriteId   String?
+  error            String?
+  createdAt        DateTime  @default(now())
+  decidedAt        DateTime?
+  decidedBy        String?
+  store            Store     @relation(fields: [storeId], references: [id], onDelete: Cascade)
+
+  @@index([storeId, type, status])
+}
+
+model TeamMember {
+  id          String       @id @default(cuid())
+  name        String
+  email       String       @unique
+  role        String
+  active      Boolean      @default(true)
+  permissions Permission[]
+}
+
+model Permission {
+  id       String     @id @default(cuid())
+  memberId String
+  tabKey   String
+  allowed  Boolean
+  member   TeamMember @relation(fields: [memberId], references: [id], onDelete: Cascade)
+
+  @@unique([memberId, tabKey])
+}
+
+model Bot {
+  id            String         @id @default(cuid())
+  key           String         @unique
+  name          String
+  description   String
+  webhookUrl    String?
+  secret        String?
+  enabled       Boolean        @default(true)
+  conversations Conversation[]
+}
+
+model Conversation {
+  id        String    @id @default(cuid())
+  botId     String
+  title     String
+  createdAt DateTime  @default(now())
+  bot       Bot       @relation(fields: [botId], references: [id], onDelete: Cascade)
+  messages  Message[]
+}
+
+model Message {
+  id             String       @id @default(cuid())
+  conversationId String
+  role           String
+  body           String
+  status         String
+  createdAt      DateTime     @default(now())
+  conversation   Conversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+
+  @@index([conversationId, createdAt])
+}
+
+model SyncRun {
+  id         String    @id @default(cuid())
+  storeId    String?
+  source     String
+  status     String
+  message    String?
+  startedAt  DateTime  @default(now())
+  finishedAt DateTime?
+  store      Store?    @relation(fields: [storeId], references: [id], onDelete: SetNull)
+}
+
+model Setting {
+  key   String @id
+  value Json
+}
+
+model CompetitorNote {
+  id          String   @id @default(cuid())
+  storeId     String
+  competitor  String
+  productName String?
+  observation String
+  notedAt     DateTime @default(now())
+  store       Store    @relation(fields: [storeId], references: [id], onDelete: Cascade)
+}
+
+model KeywordVolume {
+  id                 String   @id @default(cuid())
+  keyword            String
+  avgMonthlySearches Int
+  competition        String
+  source             String
+  capturedAt         DateTime @default(now())
+
+  @@index([keyword])
+}
+
+/// Short-lived Shopify client-credentials tokens and Google Ads access tokens.
+/// The raw token never leaves the server.
+model OauthToken {
+  cacheKey    String    @id
+  accessToken String
+  scope       String?
+  expiresAt   DateTime?
+  updatedAt   DateTime  @updatedAt
+}
