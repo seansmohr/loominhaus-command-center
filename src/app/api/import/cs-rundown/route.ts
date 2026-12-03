@@ -1,6 +1,6 @@
 import { prisma } from "@/lib/db";
 import { authorizeImport } from "@/lib/import-auth";
-import { isOpenCsStatus, normalizeCsItemType, parseRundownDate } from "@/lib/cs-rundown";
+import { isOpenCsStatus, normalizeCsItemType, parseRundownDate, type CsItemType } from "@/lib/cs-rundown";
 
 type ItemBody = {
   type?: string;
@@ -31,7 +31,14 @@ export async function POST(request: Request) {
     return Response.json({ error: "summary is required." }, { status: 400 });
   }
   const items = Array.isArray(body.items) ? body.items : [];
-  const parsed = [];
+  const parsed: {
+    type: CsItemType;
+    customer: string | null;
+    orderName: string | null;
+    status: string;
+    note: string;
+    link: string | null;
+  }[] = [];
   for (const [index, item] of items.entries()) {
     const type = normalizeCsItemType(item.type);
     if (!type) {
