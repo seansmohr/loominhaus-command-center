@@ -636,20 +636,23 @@ describe("Fulfilz landed cost allocation", () => {
 
     const rows = buildFulfilzOrderCogs(
       [
-        { id: "a", name: "#12241008", lines: [{ title: "Dani", sku: "SKUWALL0820", price: 312.495, quantity: 2, refunded: 0 }] },
-        { id: "b", name: "#12241005", lines: [{ title: "Dani", sku: "SKUWALL0820", price: 203.495, quantity: 2, refunded: 0 }] },
-        { id: "c", name: "#12241004", lines: [{ title: "Vivienne", sku: "VIV", price: 31.99, quantity: 1, refunded: 0 }] },
+        { id: "a", name: "#12241008", total: 624.99, refunded: 0, lines: [{ title: "Dani", sku: "SKUWALL0820", price: 312.5, quantity: 2, refunded: 0 }] },
+        { id: "b", name: "#12241005", total: 406.99, refunded: 0, lines: [{ title: "Dani", sku: "SKUWALL0820", price: 203.5, quantity: 2, refunded: 0 }] },
+        { id: "c", name: "#12241004", total: 31.99, refunded: 0, lines: [{ title: "Vivienne", sku: "VIV", price: 31.99, quantity: 1, refunded: 0 }] },
       ],
       splits,
       35,
     );
     const byName = Object.fromEntries(rows.map((row) => [row.orderName, row]));
+    expect(byName["#12241008"].paid).toBe(624.99);
     expect(byName["#12241008"].cogsPercent).toBeCloseTo(30.915, 2);
     expect(byName["#12241008"].flagged).toBe(false);
     expect(byName["#12241008"].unitLanded).toBe(96.61);
+    expect(byName["#12241005"].paid).toBe(406.99);
     expect(byName["#12241005"].cogsPercent).toBeCloseTo(50.001, 2);
     expect(byName["#12241005"].flagged).toBe(true);
     expect(byName["#12241005"].suggestedPrice).toBe(290.99);
+    expect(byName["#12241004"].paid).toBe(31.99);
     expect(byName["#12241004"].cogsPercent).toBeCloseTo(119.6, 1);
     expect(byName["#12241004"].flagged).toBe(true);
     expect(byName["#12241004"].suggestedPrice).toBe(109.99);

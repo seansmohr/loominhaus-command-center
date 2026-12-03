@@ -538,6 +538,8 @@ export async function getCogs() {
         store.orders.map((order) => ({
           id: order.id,
           name: order.name,
+          total: num(order.total),
+          refunded: num(order.refunded),
           lines: order.lines.map((line) => ({
             title: line.title,
             sku: line.sku,

@@ -61,6 +61,15 @@ export function linePaidAmount(line: { price: number; quantity: number; refunded
   return Math.max(0, round2(line.price * line.quantity - (line.refunded ?? 0)));
 }
 
+/** What the customer actually paid for the Shopify order (gross total minus refunds). */
+export function orderPaidAmount(order: { total?: number; refunded?: number; lines?: { price: number; quantity: number; refunded?: number }[] }): number {
+  if (order.total != null && Number.isFinite(order.total)) {
+    return Math.max(0, round2(order.total - (order.refunded ?? 0)));
+  }
+  const lines = order.lines ?? [];
+  return round2(lines.reduce((sum, line) => sum + linePaidAmount(line), 0));
+}
+
 /**
  * Split a Shopify order's total landed cost across its lines.
  * A single product (one SKU, or a $0-paid order) is split by quantity so two
@@ -131,6 +140,8 @@ export function buildFulfilzOrderCogs(
   shopifyOrders: {
     id: string;
     name: string;
+    total?: number;
+    refunded?: number;
     lines: { title: string; sku: string; price: number; quantity: number; refunded?: number }[];
   }[],
   fulfilzRows: (FulfilzCostParts & { fulfilzOrderId: string })[],
@@ -155,7 +166,9 @@ export function buildFulfilzOrderCogs(
         }))
       : [];
     const allocations = allocateLandedCost(group.landed, lines);
-    const paid = round2(allocations.reduce((sum, line) => sum + line.paid, 0));
+    const paid = order
+      ? orderPaidAmount({ total: order.total, refunded: order.refunded, lines })
+      : round2(allocations.reduce((sum, line) => sum + line.paid, 0));
     const quantity = lines.reduce((sum, line) => sum + line.quantity, 0);
     const unitLanded = quantity > 0 ? round2(group.landed / quantity) : weightedUnitLanded(allocations);
     const percent = paid > 0 ? cogsPercent(group.landed, paid) : null;
@@ -229,17 +242,15 @@ export async function applyGroupedFulfilzCostsToOrder(
       linesUpdated: 0,
     };
   }
-  const allocations = allocateLandedCost(
-    landed,
-    order.lines.map((line) => ({
-      id: line.id,
-      sku: line.sku,
-      price: num(line.price),
-      quantity: line.quantity,
-      refunded: num(line.refunded),
-    })),
-  );
-  const paid = round2(allocations.reduce((sum, line) => sum + line.paid, 0));
+  const lineInputs = order.lines.map((line) => ({
+    id: line.id,
+    sku: line.sku,
+    price: num(line.price),
+    quantity: line.quantity,
+    refunded: num(line.refunded),
+  }));
+  const allocations = allocateLandedCost(landed, lineInputs);
+  const paid = orderPaidAmount({ total: num(order.total), refunded: num(order.refunded), lines: lineInputs });
   const quantity = order.lines.reduce((sum, line) => sum + line.quantity, 0);
   const unitLanded = quantity > 0 ? round2(landed / quantity) : null;
   const percent = paid > 0 ? cogsPercent(landed, paid) : null;
