@@ -4,11 +4,14 @@ import { getAdmin } from "@/lib/queries";
 import { EXPLORER_DAILY_OPERATION_LIMIT } from "@/lib/google-ads-core";
 import { SHOPIFY_REQUIRED_SCOPES } from "@/lib/shopify-auth";
 import { SimplePost } from "@/components/actions";
+import { TitleSettingsForm } from "@/components/rules";
+import { getTitleSettings } from "@/lib/product-rules-run";
 
 export const dynamic = "force-dynamic";
 
 export default async function AdminPage() {
   const data = await getAdmin();
+  const titleSettings = await getTitleSettings();
   const ads = data.integrations.googleAds;
   const shop = data.integrations.shopify;
   return (
@@ -31,6 +34,10 @@ export default async function AdminPage() {
             Explorer access is about {EXPLORER_DAILY_OPERATION_LIMIT.toLocaleString("en-US")} operations a day. Recorded today: {String((data.quota as { operations?: number } | null)?.operations ?? 0)}. Sync waits at least 30 minutes and pulls two date-range GAQL reports, not one call per product.
           </p>
         </article>
+      </section>
+      <section className="rounded-xl bg-card p-4 ring-1 ring-foreground/10">
+        <h2 className="mb-2 text-sm font-medium">Title Rename</h2>
+        <TitleSettingsForm competitors={titleSettings.competitors} template={titleSettings.template} maxWords={titleSettings.maxWords} />
       </section>
       <section>
         <h2 className="mb-2 text-sm font-medium">Stores</h2>

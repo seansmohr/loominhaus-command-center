@@ -503,23 +503,45 @@ export function aggregateByOffer(rows: ShoppingMetricRow[], today: string) {
   const start30 = windowStart(today, 30);
   const map = new Map<
     string,
-    { d7: WindowMetrics; d14: WindowMetrics; d30: WindowMetrics; title?: string }
+    {
+      d7: WindowMetrics;
+      d14: WindowMetrics;
+      d30: WindowMetrics;
+      /** Everything in the pulled history (since launch for this account). */
+      life: WindowMetrics;
+      /** First date the offer had an impression or spend. */
+      firstDate: string | null;
+      title?: string;
+    }
   >();
   for (const row of rows) {
-    if (row.date < start30 || row.date > today) continue;
+    if (row.date > today) continue;
     const current = map.get(row.offerId) ?? {
       d7: emptyWindow(),
       d14: emptyWindow(),
       d30: emptyWindow(),
+      life: emptyWindow(),
+      firstDate: null,
       title: row.title,
     };
     if (row.title) current.title = row.title;
-    addRow(current.d30, row);
+    addRow(current.life, row);
+    if ((row.impressions > 0 || row.costMicros > 0) && (current.firstDate == null || row.date < current.firstDate)) {
+      current.firstDate = row.date;
+    }
+    if (row.date >= start30) addRow(current.d30, row);
     if (row.date >= start14) addRow(current.d14, row);
     if (row.date >= start7) addRow(current.d7, row);
     map.set(row.offerId, current);
   }
   return map;
+}
+
+/** Whole days from `from` to `to` inclusive (YYYY-MM-DD). */
+export function inclusiveDays(from: string, to: string): number {
+  const a = Date.parse(`${from}T00:00:00.000Z`);
+  const b = Date.parse(`${to}T00:00:00.000Z`);
+  return Math.floor((b - a) / 86_400_000) + 1;
 }
 
 export async function googleAdsKeywordIdeas(options: {

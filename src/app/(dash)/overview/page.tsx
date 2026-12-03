@@ -55,10 +55,27 @@ export default async function OverviewPage({
                 <Metric label="Platform ROAS" value={roasText(store.totals.platformRoas)} hint="Conversion value / spend" tone={roasTone(store.totals.platformRoas)} />
                 <Metric label="Profit" value={usd(store.totals.profit)} />
               </div>
-              <div className="mt-2 grid grid-cols-3 gap-2">
+              <div className="mt-2 grid grid-cols-2 gap-2 md:grid-cols-3 xl:grid-cols-6">
                 <Metric label="Average CPC" value={store.totals.cpc == null ? "—" : usd(store.totals.cpc)} hint="Spend / clicks" />
                 <Metric label="Clicks" value={store.totals.clicks.toLocaleString("en-US")} />
                 <Metric label="Impressions" value={store.totals.impressions.toLocaleString("en-US")} />
+                <Metric
+                  label="Break-even ROAS"
+                  value={store.totals.breakEvenRoas == null ? "—" : store.totals.breakEvenRoas.toFixed(2)}
+                  hint={store.totals.breakEvenRoas == null ? "Needs COGS in this window" : `Revenue / (revenue - COGS). Blended ${roasText(store.totals.roas)}`}
+                />
+                <Metric label="Profit %" value={store.totals.profitPct == null ? "—" : `${store.totals.profitPct.toFixed(1)}%`} hint="Profit / net revenue" />
+                <Metric
+                  label="Add-to-cart rate"
+                  value={data.analytics?.status === "ok" ? `${(data.analytics.atcRate * 100).toFixed(2)}%` : "—"}
+                  hint={
+                    data.analytics?.status === "ok"
+                      ? `Shopify Analytics, ${data.analytics.window}. Target about 5%`
+                      : data.analytics?.status === "unavailable"
+                        ? `Not available from the Shopify API: ${data.analytics.message}`
+                        : "Not synced yet"
+                  }
+                />
               </div>
               <div className="mt-3 flex flex-wrap items-baseline gap-x-6 gap-y-1 text-sm text-muted-foreground">
                 <p>

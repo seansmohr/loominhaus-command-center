@@ -1,6 +1,6 @@
 import { IntegrationError } from "@/lib/errors";
 
-export type ProposalType = "price" | "title" | "zombie";
+export type ProposalType = "price" | "title" | "zombie" | "rule";
 
 export type StoredProposal = {
   id: string;
@@ -141,4 +141,33 @@ export async function decideProposal(
     const status = error instanceof IntegrationError && error.code === "not_connected" ? 409 : 502;
     return { ok: false, status, error: message };
   }
+}
+
+/**
+ * Approval queues the change for Build instead of writing to Shopify.
+ * Build applies it (after Adsy checks live price/compare-at changes) and marks it applied.
+ */
+export function queueDecision(
+  proposal: { status: string; payload?: unknown; proposedValue: string; type: string } | null,
+  input: { action: "approve" | "reject"; option?: number; now?: Date },
+):
+  | { ok: true; patch: { status: string; decidedAt: Date; decidedBy: string; proposedValue?: string; error: null } }
+  | { ok: false; status: number; error: string } {
+  if (!proposal) return { ok: false, status: 404, error: "Proposal not found" };
+  if (proposal.status !== "pending") return { ok: false, status: 409, error: "That proposal is already decided" };
+  const now = input.now ?? new Date();
+  if (input.action === "reject") {
+    return { ok: true, patch: { status: "rejected", decidedAt: now, decidedBy: "owner", error: null } };
+  }
+  let proposedValue: string | undefined;
+  if (proposal.type === "title" && input.option != null) {
+    const options = ((proposal.payload ?? {}) as { options?: { title: string }[] }).options ?? [];
+    const chosen = options[input.option];
+    if (!chosen) return { ok: false, status: 400, error: "That title option does not exist" };
+    proposedValue = chosen.title;
+  }
+  return {
+    ok: true,
+    patch: { status: "approved", decidedAt: now, decidedBy: "owner", ...(proposedValue ? { proposedValue } : {}), error: null },
+  };
 }

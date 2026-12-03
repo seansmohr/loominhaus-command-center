@@ -11,7 +11,7 @@ export default async function CogsPage() {
     <div>
       <PageIntro
         title="COGS"
-        lede={`Landed cost by Fulfilz order and by variant. Order COGS is the sum of every Fulfilz split for that Shopify order, divided by what the customer paid. Variant landed cost is the quantity-weighted average of those per-unit costs. Anything over ${data.maxPercent}% gets a suggested price. Shopify is updated only after you approve. ${data.fulfilzStatus ? `Fulfilz balance ${usd(data.fulfilzStatus.balance)} · last Fulfilz sync ${dateTime(data.fulfilzStatus.capturedAt)} PT.` : data.fulfilz ? "Fulfilz API is configured." : "No Fulfilz import yet — use manual entry or CSV as a backup."}`}
+        lede={`Landed cost by Fulfilz order and by variant. Order COGS is the sum of every Fulfilz split for that Shopify order, divided by what the customer paid. Variant landed cost is the quantity-weighted average of those per-unit costs. Anything over ${data.maxPercent}% gets a suggested price. Approving a suggested price queues it for Build (Adsy checks it first); nothing is written to Shopify from here. ${data.fulfilzStatus ? `Fulfilz balance ${usd(data.fulfilzStatus.balance)} · last Fulfilz sync ${dateTime(data.fulfilzStatus.capturedAt)} PT.` : data.fulfilz ? "Fulfilz API is configured." : "No Fulfilz import yet — use manual entry or CSV as a backup."}`}
       />
       <DemoBanner visibility={data.visibility} />
       <div className="mb-4 max-w-xl">

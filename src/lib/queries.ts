@@ -27,6 +27,8 @@ import { daysInRange, resolveDateRange } from "@/lib/date-range";
 import { isOpenCsStatus } from "@/lib/cs-rundown";
 import { netRevenueByProduct } from "@/lib/net-revenue";
 import { buildFulfilzOrderCogs } from "@/lib/fulfilz-import";
+import { breakEvenRoas, RULE_LABELS, sellingPriceOf, spendPctOfPrice } from "@/lib/product-rules";
+import { evaluateStore, getRuleSettings, getTitleSettings } from "@/lib/product-rules-run";
 
 export type Visibility = "demo" | "live" | "blocked";
 
@@ -92,6 +94,7 @@ function productRows(
     const platformRoas7 = roas(d7.conversionValue, d7.spend);
     const platformRoas14 = roas(d14.conversionValue, d14.spend);
     const platformRoas30 = roas(d30.conversionValue, d30.spend);
+    const priced = sellingPriceOf(product.variants.map((variant) => ({ price: num(variant.price) })));
     return {
       id: product.id,
       shopifyProductId: product.shopifyProductId,
@@ -118,6 +121,8 @@ function productRows(
           suggestedPrice: landed == null ? null : suggestPrice(landed, 35),
         };
       }),
+      sellingPrice: priced.min,
+      priceMax: priced.max,
       cost: primary?.landedCost == null ? null : num(primary.landedCost),
       price: primary ? num(primary.price) : 0,
       refunds: d30.refunds,
@@ -125,9 +130,9 @@ function productRows(
       impressions: d30.impressions,
       ctr: ctr(d30.clicks, d30.impressions),
       cpc: cpc(d30.spend, d30.clicks),
-      d7: { ...d7, netRevenue: net.d7, roas: roas7, platformRoas: platformRoas7, cpc: cpc(d7.spend, d7.clicks) },
-      d14: { ...d14, netRevenue: net.d14, roas: roas14, platformRoas: platformRoas14, cpc: cpc(d14.spend, d14.clicks) },
-      d30: { ...d30, netRevenue: net.d30, roas: roas30, platformRoas: platformRoas30, cpc: cpc(d30.spend, d30.clicks) },
+      d7: { ...d7, netRevenue: net.d7, roas: roas7, platformRoas: platformRoas7, cpc: cpc(d7.spend, d7.clicks), spendPct: spendPctOfPrice(d7.spend, priced.min) },
+      d14: { ...d14, netRevenue: net.d14, roas: roas14, platformRoas: platformRoas14, cpc: cpc(d14.spend, d14.clicks), spendPct: spendPctOfPrice(d14.spend, priced.min) },
+      d30: { ...d30, netRevenue: net.d30, roas: roas30, platformRoas: platformRoas30, cpc: cpc(d30.spend, d30.clicks), spendPct: spendPctOfPrice(d30.spend, priced.min) },
       direction: roasDirection(roas7, roas30),
     };
   });
@@ -253,6 +258,16 @@ function moneyDays(
 }
 
 
+export type AnalyticsState =
+  | { status: "ok"; atcRate: number; sessions: number | null; cartSessions: number | null; window: string; at: string }
+  | { status: "unavailable"; message: string; at: string }
+  | null;
+
+export async function getShopifyAnalytics(): Promise<AnalyticsState> {
+  const row = await prisma.setting.findUnique({ where: { key: "shopifyAnalytics" } });
+  return (row?.value ?? null) as AnalyticsState;
+}
+
 export async function getFulfilzStatus(storeId?: string) {
   const snapshot = await prisma.fulfilzSnapshot.findFirst({
     where: storeId ? { storeId } : {},
@@ -310,6 +325,7 @@ export async function getOverview(params: { range?: string | null; from?: string
     const orders = days.reduce((sum, day) => sum + day.orders, 0);
     const clicks = days.reduce((sum, day) => sum + day.clicks, 0);
     const impressions = days.reduce((sum, day) => sum + day.impressions, 0);
+    const cogs = days.reduce((sum, day) => sum + day.cogs, 0);
     return {
       id: store.id,
       name: store.name,
@@ -336,13 +352,18 @@ export async function getOverview(params: { range?: string | null; from?: string
         clicks,
         impressions,
         cpc: cpc(adSpend, clicks),
+        cogs,
+        breakEvenRoas: cogs > 0 ? breakEvenRoas(revenue, cogs) : null,
+        profitPct: revenue > 0 ? (profit / revenue) * 100 : null,
       },
     };
   });
   const fulfilz = await getFulfilzStatus(data.stores[0]?.id);
   const cs = await getCsRundownFeed(data.stores[0]?.id);
+  const analytics = await getShopifyAnalytics();
   return {
     visibility: data.visibility,
+    analytics,
     today,
     minDate: windowStart(today, ADS_HISTORY_DAYS),
     range,
@@ -443,10 +464,20 @@ export async function getProfit() {
       const products = [...byProduct.entries()].map(([sku, row]) => {
         const adSpend = [...spendByTitle.entries()].find(([title]) => row.title.startsWith(title))?.[1] ?? 0;
         const fees = paymentFees(row.revenue, 1, data.settings.fees.rate, 0);
-        return { sku, title: row.title, ...profitFigures({ ...row, adSpend, fees }) };
+        const figures = profitFigures({ ...row, adSpend, fees });
+        const net = row.revenue - row.refunds;
+        return {
+          sku,
+          title: row.title,
+          ...figures,
+          breakEvenRoas: row.cogs > 0 ? breakEvenRoas(net, row.cogs) : null,
+          roas: adSpend > 0 ? net / adSpend : null,
+          profitPct: net > 0 ? (figures.profit / net) * 100 : null,
+        };
       });
       return { id: store.id, name: store.name, days, products };
     }),
+    analytics: await getShopifyAnalytics(),
   };
 }
 
@@ -639,53 +670,51 @@ export async function getAdmin() {
 
 export async function getProductCheck() {
   const data = await catalog();
-  const flagged = data.rows.map((row) => ({
-    ...row,
-    flags: productCheckFlags(
-      {
-        spend30: row.d30.spend,
-        conversionValue30: row.d30.conversionValue,
-        clicks30: row.d30.clicks,
-        roas7: row.d7.roas,
-        roas30: row.d30.roas,
-        cpc30: row.cpc,
-      },
-      data.settings.productCheck,
-    ),
-  }));
-  const categories = winningCategories(
-    data.rows.map((row) => ({
-      category: row.productType,
-      spend: row.d30.spend,
-      conversionValue: row.d30.conversionValue,
-    })),
-    data.settings.productCheck.minSpend,
-  );
-  const best = [...flagged]
-    .filter((row) => row.d30.roas != null && row.d30.spend >= data.settings.productCheck.minSpend && row.d30.conversionValue > 0)
-    .sort((a, b) => (b.d30.roas ?? 0) - (a.d30.roas ?? 0))
-    .slice(0, 5);
-  const sellers = [...flagged].sort((a, b) => b.d30.conversionValue - a.d30.conversionValue).slice(0, 5);
-  return { visibility: data.visibility, settings: data.settings.productCheck, rows: flagged, categories, best, sellers };
+  const store = data.stores[0];
+  const rules = await getRuleSettings();
+  const evaluation = store ? await evaluateStore(store.id) : null;
+  const proposals = store
+    ? await prisma.proposal.findMany({ where: { storeId: store.id }, orderBy: { createdAt: "desc" } })
+    : [];
+  const ruleProposals = proposals.filter((p) => p.type === "rule");
+  const lastRun = await prisma.setting.findUnique({ where: { key: "productRulesLastRun" } });
+  const mapProposal = (p: (typeof proposals)[number]) => ({
+    id: p.id,
+    type: p.type,
+    rule: p.rule,
+    label: p.rule && p.rule in RULE_LABELS ? RULE_LABELS[p.rule as keyof typeof RULE_LABELS] : p.type === "title" ? "Title rename" : p.type === "zombie" ? "Zombie archive" : p.type === "price" ? "COGS price" : p.type,
+    status: p.status,
+    productId: p.productId,
+    productTitle: p.productTitle,
+    currentValue: p.currentValue,
+    proposedValue: p.proposedValue,
+    reasoning: p.reasoning,
+    createdAt: p.createdAt.toISOString(),
+    decidedAt: p.decidedAt?.toISOString() ?? null,
+    appliedAt: p.appliedAt?.toISOString() ?? null,
+    appliedNote: p.appliedNote,
+    error: p.error,
+  });
+  const evaluations = (evaluation?.evaluations ?? []).filter((e) => e.status.toUpperCase() === "ACTIVE");
+  return {
+    visibility: data.visibility,
+    rules,
+    share: evaluation?.share ?? { active: 0, withCompareAt: 0, pct: null },
+    lastRun: (lastRun?.value ?? null) as { at: string; trigger: string; suggestions: number } | null,
+    pending: ruleProposals.filter((p) => p.status === "pending").map(mapProposal),
+    approved: proposals.filter((p) => ["approved", "failed"].includes(p.status)).map(mapProposal),
+    applied: proposals.filter((p) => p.status === "applied").slice(0, 20).map(mapProposal),
+    protected: evaluations.filter((e) => e.profitable),
+    watching: evaluations.filter((e) => !e.profitable && !e.rule),
+    evaluations,
+    adsStart: evaluation?.adsStart ?? null,
+  };
 }
 
 export async function getZombies() {
   const data = await catalog();
-  const now = new Date();
-  const rows = data.rows
-    .map((row) => ({
-      ...row,
-      liveDays: daysLive(row.publishedAt ? new Date(row.publishedAt) : null, now),
-      zombie: isZombie({
-        status: row.status,
-        publishedAt: row.publishedAt ? new Date(row.publishedAt) : null,
-        spend30: row.d30.spend,
-        impressions30: row.d30.impressions,
-        now,
-        ...data.settings.zombie,
-      }),
-    }))
-    .filter((row) => row.zombie);
+  const rules = await getRuleSettings();
+  const lastRun = await prisma.setting.findUnique({ where: { key: "zombieLastRun" } });
   const proposals = data.stores.flatMap((store) =>
     store.proposals
       .filter((proposal) => proposal.type === "zombie")
@@ -696,9 +725,17 @@ export async function getZombies() {
         productTitle: proposal.productTitle,
         reasoning: proposal.reasoning,
         error: proposal.error,
+        createdAt: proposal.createdAt.toISOString(),
       })),
   );
-  return { visibility: data.visibility, settings: data.settings.zombie, rows, proposals };
+  return {
+    visibility: data.visibility,
+    rules,
+    lastRun: (lastRun?.value ?? null) as
+      | { at: string; checked: number; found: { id: string; title: string; advertisedDays: number; spend: number }[]; created: number; maxAdvertisedDays: number }
+      | null,
+    proposals,
+  };
 }
 
 export async function getCvr() {
@@ -764,16 +801,24 @@ export async function getResearch() {
   };
 }
 
-export async function getTitles() {
+export async function getTitles(tag?: string) {
   const data = await catalog();
+  const settings = await getTitleSettings();
+  const allTags = [...new Set(data.rows.flatMap((row) => row.tags))].sort((a, b) => {
+    const ta = /^tag\d/i.test(a) ? 0 : 1;
+    const tb = /^tag\d/i.test(b) ? 0 : 1;
+    return ta - tb || a.localeCompare(b);
+  });
   const proposals = data.stores.flatMap((store) => store.proposals.filter((proposal) => proposal.type === "title"));
   const rows = data.rows
-    .filter((row) => row.status === "ACTIVE")
+    .filter((row) => (tag ? row.tags.some((t) => t.toLowerCase() === tag.toLowerCase()) : false))
     .map((row) => {
-      const proposal = proposals.find((item) => item.productId === row.id);
+      const proposal = proposals.find((item) => item.productId === row.id && ["pending", "approved", "applied"].includes(item.status));
+      const payload = (proposal?.payload ?? {}) as { options?: { title: string; keyword: string; volume: number | null; competitorCount: number; reasoning: string }[] };
       return {
         id: row.id,
         title: row.title,
+        status: row.status,
         productType: row.productType,
         issues: titleIssues(row.title),
         proposal: proposal
@@ -784,11 +829,28 @@ export async function getTitles() {
               proposedValue: proposal.proposedValue,
               reasoning: proposal.reasoning,
               error: proposal.error,
+              options: payload.options ?? [],
             }
           : null,
       };
     });
-  return { visibility: data.visibility, rows, merchantId: integrationSummary().merchantId };
+  const [lastRun, upload, competitors] = await Promise.all([
+    prisma.setting.findUnique({ where: { key: "titleRenameLastRun" } }),
+    prisma.setting.findUnique({ where: { key: "keywordPlannerUpload" } }),
+    prisma.setting.findUnique({ where: { key: "competitorTitles" } }),
+  ]);
+  const tagCounts = Object.fromEntries(allTags.map((t) => [t, data.rows.filter((row) => row.tags.includes(t)).length]));
+  return {
+    visibility: data.visibility,
+    tag: tag ?? "",
+    tags: allTags,
+    tagCounts,
+    rows,
+    settings,
+    lastRun: (lastRun?.value ?? null) as { at: string; tag: string; products: number; volumeNote: string; keywords: number; competitors: { domain: string; titles: number; error: string | null }[] } | null,
+    upload: (upload?.value ?? null) as { at: string; filename: string | null; count: number } | null,
+    competitors: ((competitors?.value ?? null) as { at: string; stores: { domain: string; titles: string[]; error?: string }[] } | null),
+  };
 }
 
 export async function analystContext(storeId?: string) {

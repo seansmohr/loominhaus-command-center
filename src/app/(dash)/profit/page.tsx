@@ -26,9 +26,21 @@ export default async function ProfitPage() {
           }),
           { revenue: 0, cogs: 0, adSpend: 0, fees: 0, refunds: 0, profit: 0 },
         );
+        const netRevenue = totals.revenue - totals.refunds;
+        const ber = totals.cogs > 0 && netRevenue - totals.cogs > 0 ? netRevenue / (netRevenue - totals.cogs) : null;
         return (
           <section key={store.id} className="space-y-4">
             <h2 className="text-lg font-medium">{store.name}</h2>
+            <p className="text-sm text-muted-foreground">
+              Break-even ROAS {ber == null ? "—" : ber.toFixed(2)} (net revenue / (net revenue - COGS)) · Blended ROAS{" "}
+              {totals.adSpend > 0 ? (netRevenue / totals.adSpend).toFixed(2) : "—"} · Profit %{" "}
+              {netRevenue > 0 ? `${((totals.profit / netRevenue) * 100).toFixed(1)}%` : "—"} · Add-to-cart rate{" "}
+              {data.analytics?.status === "ok"
+                ? `${(data.analytics.atcRate * 100).toFixed(2)}% (Shopify Analytics, ${data.analytics.window})`
+                : data.analytics?.status === "unavailable"
+                  ? `— (not available from the Shopify API: ${data.analytics.message})`
+                  : "— (not synced yet)"}
+            </p>
             <TrendChart data={store.days} lines={[{ key: "profit", name: "Profit", color: "#34d399" }, { key: "revenue", name: "Revenue", color: "#60a5fa" }]} />
             <div className="overflow-auto rounded-xl ring-1 ring-foreground/10">
               <table className="w-full text-sm">
@@ -68,7 +80,7 @@ export default async function ProfitPage() {
               <table className="w-full text-sm">
                 <thead className="text-xs text-muted-foreground">
                   <tr>
-                    {["SKU", "Product", "Revenue", "COGS", "Ad spend", "Fees", "Refunds", "Profit"].map((label) => (
+                    {["SKU", "Product", "Revenue", "COGS", "Ad spend", "Fees", "Refunds", "Profit", "Profit %", "ROAS", "Break-even ROAS"].map((label) => (
                       <th key={label} className="px-2 py-2 text-right first:text-left">{label}</th>
                     ))}
                   </tr>
@@ -84,6 +96,9 @@ export default async function ProfitPage() {
                       <td className="px-2 text-right font-mono">{usd(row.fees)}</td>
                       <td className="px-2 text-right font-mono">{usd(row.refunds)}</td>
                       <td className="px-2 text-right font-mono">{usd(row.profit)}</td>
+                      <td className="px-2 text-right font-mono">{row.profitPct == null ? "—" : `${row.profitPct.toFixed(1)}%`}</td>
+                      <td className="px-2 text-right font-mono">{row.roas == null ? "—" : row.roas.toFixed(2)}</td>
+                      <td className="px-2 text-right font-mono">{row.breakEvenRoas == null ? "—" : row.breakEvenRoas.toFixed(2)}</td>
                     </tr>
                   ))}
                 </tbody>

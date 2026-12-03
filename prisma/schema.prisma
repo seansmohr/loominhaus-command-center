@@ -210,6 +210,10 @@ model Proposal {
   createdAt        DateTime  @default(now())
   decidedAt        DateTime?
   decidedBy        String?
+  rule             String?
+  payload          Json?
+  appliedAt        DateTime?
+  appliedNote      String?
   store            Store     @relation(fields: [storeId], references: [id], onDelete: Cascade)
 
   @@index([storeId, type, status])

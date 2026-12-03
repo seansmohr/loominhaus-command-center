@@ -17,6 +17,7 @@ import {
   toCampaignDaily,
   toShoppingRows,
   windowStart,
+  inclusiveDays,
   type WindowMetrics,
 } from "@/lib/google-ads-core";
 import { buildOfferIndex, matchOfferToProduct } from "@/lib/offer-id";
@@ -24,6 +25,7 @@ import { getShopifyAccessToken, normalizeShopDomain, shopifyAuthMode } from "@/l
 import { getSupplier } from "@/lib/supplier";
 import { reapplyAllFulfilzCosts } from "@/lib/fulfilz-import";
 import { round2 } from "@/lib/calculations";
+import { runProductRules } from "@/lib/product-rules-run";
 
 type SyncNote = { source: string; status: "success" | "skipped" | "error"; message: string };
 
@@ -464,26 +466,38 @@ async function syncGoogle(storeId: string, timeZone: string): Promise<SyncNote> 
   });
   const index = buildOfferIndex(products);
   const empty = (): WindowMetrics => ({ spend: 0, conversionValue: 0, clicks: 0, impressions: 0 });
-  const byProduct = new Map<string, { d7: WindowMetrics; d14: WindowMetrics; d30: WindowMetrics }>();
+  const byProduct = new Map<
+    string,
+    { d7: WindowMetrics; d14: WindowMetrics; d30: WindowMetrics; life: WindowMetrics; firstDate: string | null }
+  >();
   let matched = 0;
   for (const [offerId, windows] of byOffer) {
     const product = matchOfferToProduct(offerId, index);
     if (!product) continue;
     matched += 1;
-    const current = byProduct.get(product.id) ?? { d7: empty(), d14: empty(), d30: empty() };
-    for (const key of ["d7", "d14", "d30"] as const) {
+    const current = byProduct.get(product.id) ?? { d7: empty(), d14: empty(), d30: empty(), life: empty(), firstDate: null };
+    for (const key of ["d7", "d14", "d30", "life"] as const) {
       current[key].spend += windows[key].spend;
       current[key].conversionValue += windows[key].conversionValue;
       current[key].clicks += windows[key].clicks;
       current[key].impressions += windows[key].impressions;
     }
+    if (windows.firstDate && (current.firstDate == null || windows.firstDate < current.firstDate)) {
+      current.firstDate = windows.firstDate;
+    }
     byProduct.set(product.id, current);
   }
   for (const [productId, windows] of byProduct) {
+    await prisma.product.update({
+      where: { id: productId },
+      data: { adDays: windows.firstDate ? inclusiveDays(windows.firstDate, today) : 0 },
+    });
+    // windowDays 0 = lifetime (the full pulled history, which covers the account since launch).
     for (const [windowDays, metric] of [
       [7, windows.d7],
       [14, windows.d14],
       [30, windows.d30],
+      [0, windows.life],
     ] as const) {
       await prisma.productAdMetric.upsert({
         where: { productId_windowDays: { productId, windowDays } },
@@ -586,6 +600,81 @@ async function syncFulfilz(storeId: string): Promise<SyncNote> {
   };
 }
 
+/**
+ * Add-to-cart rate from Shopify Analytics via ShopifyQL (needs the read_reports scope).
+ * Saved to the shopifyAnalytics setting; when unavailable the reason is saved so the UI can show a dash and say why.
+ */
+async function syncShopifyAnalytics(): Promise<SyncNote> {
+  const config = shopifyConfigFromEnv();
+  if (shopifyAuthMode(config) === "unconfigured") {
+    return { source: "shopify_analytics", status: "skipped", message: "Shopify is not connected." };
+  }
+  const queries = [
+    "FROM sessions SHOW sessions, sessions_with_cart_additions SINCE -30d UNTIL today",
+    "FROM sessions SHOW sessions, added_to_cart_rate SINCE -30d UNTIL today",
+  ];
+  let lastError = "";
+  for (const shopifyql of queries) {
+    try {
+      const data = await shopifyGraphql<{
+        shopifyqlQuery: {
+          tableData?: { columns: { name: string }[]; rows: unknown } | null;
+          parseErrors?: unknown;
+        } | null;
+      }>(
+        `query Q($q: String!) { shopifyqlQuery(query: $q) { tableData { columns { name } rows } parseErrors } }`,
+        { q: shopifyql },
+      );
+      const result = data.shopifyqlQuery;
+      const errors = result?.parseErrors;
+      if (errors && (!Array.isArray(errors) || errors.length)) {
+        lastError = `ShopifyQL: ${JSON.stringify(errors).slice(0, 300)}`;
+        continue;
+      }
+      const columns = result?.tableData?.columns?.map((c) => c.name) ?? [];
+      const rawRows = result?.tableData?.rows;
+      const rows: unknown[] = Array.isArray(rawRows) ? rawRows : typeof rawRows === "string" ? JSON.parse(rawRows) : [];
+      const first = rows[0];
+      const pick = (name: string): number | null => {
+        if (first == null) return null;
+        if (Array.isArray(first)) {
+          const i = columns.indexOf(name);
+          return i >= 0 ? Number(first[i]) : null;
+        }
+        const v = (first as Record<string, unknown>)[name];
+        return v == null ? null : Number(v);
+      };
+      const sessions = pick("sessions");
+      const carts = pick("sessions_with_cart_additions");
+      const rate = pick("added_to_cart_rate");
+      const atcRate = rate != null && Number.isFinite(rate) ? (rate > 1 ? rate / 100 : rate) : sessions && carts != null ? carts / sessions : null;
+      if (atcRate == null || !Number.isFinite(atcRate)) {
+        lastError = `ShopifyQL returned no add-to-cart figure (columns: ${columns.join(", ") || "none"}).`;
+        continue;
+      }
+      const value = { status: "ok", atcRate, sessions, cartSessions: carts, window: "last 30 days", at: new Date().toISOString() };
+      await prisma.setting.upsert({
+        where: { key: "shopifyAnalytics" },
+        create: { key: "shopifyAnalytics", value },
+        update: { value },
+      });
+      return { source: "shopify_analytics", status: "success", message: `Add-to-cart rate ${(atcRate * 100).toFixed(2)}% over the last 30 days.` };
+    } catch (error) {
+      lastError = error instanceof Error ? error.message : "ShopifyQL failed";
+    }
+  }
+  const scopeHint = /access|scope|denied|read_reports/i.test(lastError)
+    ? " The Shopify app needs the read_reports scope for Analytics."
+    : "";
+  const value = { status: "unavailable", message: `${lastError}${scopeHint}`.slice(0, 500), at: new Date().toISOString() };
+  await prisma.setting.upsert({
+    where: { key: "shopifyAnalytics" },
+    create: { key: "shopifyAnalytics", value },
+    update: { value },
+  });
+  return { source: "shopify_analytics", status: "skipped", message: value.message };
+}
+
 export async function runSync(trigger: "manual" | "cron" | "demo") {
   const started = new Date();
   if (isDemoMode()) {
@@ -616,6 +705,18 @@ export async function runSync(trigger: "manual" | "cron" | "demo") {
     { source: "shopify", run: () => syncShopify(store.id) },
     { source: "google_ads", run: () => syncGoogle(store.id, store.timezone) },
     { source: "fulfilz", run: () => syncFulfilz(store.id) },
+    { source: "shopify_analytics", run: () => syncShopifyAnalytics() },
+    {
+      source: "product_rules",
+      run: async () => {
+        const summary = await runProductRules(store.id, trigger === "cron" ? "cron" : "manual");
+        return {
+          source: "product_rules",
+          status: "success" as const,
+          message: `${summary.suggestions} rule suggestions (${summary.created} new, ${summary.updated} refreshed, ${summary.expired} expired). ${summary.compareAtPct == null ? "" : `${summary.compareAtPct.toFixed(0)}% of active products have a compare-at.`}`,
+        };
+      },
+    },
   ];
   for (const task of tasks) {
     try {

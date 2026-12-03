@@ -1,41 +1,56 @@
 import { DemoBanner, PageIntro } from "@/components/blocks";
-import { DecideButtons, SimplePost } from "@/components/actions";
+import { QueueButtons, RunButton } from "@/components/rules";
 import { getZombies } from "@/lib/queries";
+import { dateTime, usd } from "@/lib/format";
 
 export const dynamic = "force-dynamic";
 
 export default async function ZombiesPage() {
   const data = await getZombies();
+  const r = data.rules;
+  const open = data.proposals.filter((p) => p.status === "pending");
   return (
     <div>
       <PageIntro
         title="Zombies"
-        lede={`Active products live at least ${data.settings.minLiveDays} days with spend at or under ${data.settings.maxSpend} and impressions at or under ${data.settings.maxImpressions}. Queuing a removal does not archive it. Approval does.`}
+        lede={`Active products advertised at least ${r.zombieDays} days, under ${usd(r.zombieMaxSpend)} lifetime spend, and no sale. You trigger the check. Each zombie gets an archive suggestion; Approve queues it for Build, nothing is archived from here.`}
       />
       <DemoBanner visibility={data.visibility} />
+      <div className="mb-4 flex flex-wrap items-center gap-4">
+        <RunButton url="/api/zombies/run" label="Run zombie check" busyLabel="Checking…" />
+        {data.lastRun ? (
+          <p className="text-xs text-muted-foreground">
+            Last check {dateTime(data.lastRun.at)} PT: {data.lastRun.checked} active products checked, {data.lastRun.found.length} zombies. Longest advertised so far: {data.lastRun.maxAdvertisedDays} days.
+          </p>
+        ) : (
+          <p className="text-xs text-muted-foreground">Not run yet.</p>
+        )}
+      </div>
       <div className="space-y-3">
-        {data.rows.map((row) => {
-          const proposal = data.proposals.find((item) => item.productId === row.id);
-          return (
-            <article key={row.id} className="flex flex-wrap items-center justify-between gap-3 rounded-xl bg-card px-3 py-3 ring-1 ring-foreground/10">
-              <div>
-                <h2 className="font-medium">{row.title}</h2>
-                <p className="text-xs text-muted-foreground">
-                  {row.liveDays == null ? "Unpublished" : `${Math.floor(row.liveDays)} days live`} · 30-day spend {row.d30.spend} · impressions {row.d30.impressions}
-                </p>
-              </div>
-              {proposal?.status === "pending" ? (
-                <DecideButtons id={proposal.id} />
-              ) : proposal ? (
-                <span className="text-sm">{proposal.status}</span>
-              ) : (
-                <SimplePost url="/api/zombies/propose" label="Queue removal" body={{ productId: row.id }} />
-              )}
-              {proposal?.error ? <p className="w-full text-xs text-destructive">{proposal.error}</p> : null}
-            </article>
-          );
-        })}
-        {data.rows.length === 0 ? <p className="text-sm text-muted-foreground">No zombies under the current rule.</p> : null}
+        {open.map((p) => (
+          <article key={p.id} className="flex flex-wrap items-center justify-between gap-3 rounded-xl bg-card px-3 py-3 ring-1 ring-foreground/10">
+            <div>
+              <h2 className="font-medium">{p.productTitle}</h2>
+              <p className="text-xs text-muted-foreground">{p.reasoning}</p>
+            </div>
+            <QueueButtons id={p.id} approveLabel="Approve archive" />
+          </article>
+        ))}
+        {open.length === 0 ? (
+          <p className="text-sm text-muted-foreground">
+            {data.lastRun ? "No zombies waiting for a decision." : "Run the check to look for zombies."}
+          </p>
+        ) : null}
+        {data.proposals.filter((p) => p.status !== "pending").length ? (
+          <div>
+            <h3 className="mt-4 text-sm font-medium">Decided</h3>
+            <ul className="text-sm">
+              {data.proposals.filter((p) => p.status !== "pending").map((p) => (
+                <li key={p.id}>{p.productTitle} · {p.status === "approved" ? "queued for Build" : p.status}</li>
+              ))}
+            </ul>
+          </div>
+        ) : null}
       </div>
     </div>
   );
