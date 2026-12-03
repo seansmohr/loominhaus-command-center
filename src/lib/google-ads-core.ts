@@ -5,6 +5,8 @@ import { tokenStillValid, type TokenCache } from "@/lib/token-cache";
 export const ADS_SCOPE = "https://www.googleapis.com/auth/adwords";
 export const GOOGLE_TOKEN_URL = "https://oauth2.googleapis.com/token";
 export const EXPLORER_DAILY_OPERATION_LIMIT = 2880;
+export const ADS_HISTORY_DAYS = 90;
+
 export const MIN_SYNC_MINUTES = 30;
 export const MAX_SYNC_MINUTES = 60;
 export const DEFAULT_SYNC_MINUTES = 45;
@@ -27,7 +29,7 @@ function dateRangeClause(today: string, days: number): string {
 }
 
 /** One GAQL report for every product, broken out by day, including today. */
-export function shoppingPerformanceGaql(today: string, days = 30): string {
+export function shoppingPerformanceGaql(today: string, days = ADS_HISTORY_DAYS): string {
   return `
 SELECT
   segments.date,
@@ -43,7 +45,7 @@ WHERE ${dateRangeClause(today, days)}
 }
 
 /** Account spend and conversion value by day, including today. */
-export function campaignDailyGaql(today: string, days = 30): string {
+export function campaignDailyGaql(today: string, days = ADS_HISTORY_DAYS): string {
   return `
 SELECT
   segments.date,

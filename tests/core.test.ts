@@ -17,6 +17,7 @@ import {
 } from "@/lib/calculations";
 import { classifyShipment } from "@/lib/tracking";
 import { buildOfferIndex, matchOfferToProduct, parseShopifyOfferId } from "@/lib/offer-id";
+import { resolveDateRange } from "@/lib/date-range";
 import { toCsv } from "@/lib/csv";
 import { suggestTitle, titleIssues } from "@/lib/titles";
 import { canAccess } from "@/lib/permissions";
@@ -298,7 +299,8 @@ describe("google ads auth and batching", () => {
     expect(clampSyncMinutes(90)).toBe(60);
     expect(quotaAllows(2879, 2)).toBe(false);
     const query = shoppingPerformanceGaql("2026-12-02");
-    expect(query).toContain("segments.date >= '2026-11-03'");
+    expect(query).toContain("segments.date >= '2026-09-04'");
+    expect(shoppingPerformanceGaql("2026-12-02", 30)).toContain("segments.date >= '2026-11-03'");
     expect(query).toContain("segments.date <= '2026-12-02'");
     expect(query).not.toContain("LAST_30_DAYS");
     expect(query).not.toContain("WHERE segments.product_item_id =");
@@ -511,5 +513,33 @@ describe("approvals and bots", () => {
 describe("csv", () => {
   it("escapes quotes and commas", () => {
     expect(toCsv([{ name: 'He said "hi"', city: "A, B" }])).toBe('name,city\n"He said ""hi""","A, B"');
+  });
+});
+
+describe("overview date ranges", () => {
+  const today = "2026-12-02";
+
+  it("defaults to the last 7 days, including today", () => {
+    expect(resolveDateRange({}, today)).toEqual({
+      preset: "7d",
+      start: "2026-11-26",
+      end: "2026-12-02",
+      label: "Last 7 days",
+    });
+    expect(resolveDateRange({ range: "bogus" }, today).preset).toBe("7d");
+  });
+
+  it("resolves presets and a custom inclusive range", () => {
+    expect(resolveDateRange({ range: "today" }, today)).toMatchObject({ start: "2026-12-02", end: "2026-12-02" });
+    expect(resolveDateRange({ range: "yesterday" }, today)).toMatchObject({ start: "2026-12-01", end: "2026-12-01" });
+    expect(resolveDateRange({ range: "14d" }, today)).toMatchObject({ start: "2026-11-19", end: "2026-12-02" });
+    expect(resolveDateRange({ range: "30d" }, today)).toMatchObject({ start: "2026-11-03", end: "2026-12-02" });
+    expect(resolveDateRange({ range: "month" }, today)).toMatchObject({ start: "2026-12-01", end: "2026-12-02", label: "This month" });
+    expect(resolveDateRange({ range: "custom", from: "2026-11-20", to: "2026-11-10" }, today)).toEqual({
+      preset: "custom",
+      start: "2026-11-10",
+      end: "2026-11-20",
+      label: "2026-11-10 – 2026-11-20",
+    });
   });
 });

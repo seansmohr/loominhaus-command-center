@@ -17,12 +17,13 @@ import {
 } from "@/lib/calculations";
 import { classifyShipment } from "@/lib/tracking";
 import { mergeSettings, type AppSettings } from "@/lib/settings";
-import { googleAdsAuthMode, parseServiceAccountJson } from "@/lib/google-ads-core";
+import { ADS_HISTORY_DAYS, googleAdsAuthMode, parseServiceAccountJson, storeToday, windowStart } from "@/lib/google-ads-core";
 import { shopifyConnection } from "@/lib/shopify";
 import { getSupplier } from "@/lib/supplier";
 import { titleIssues } from "@/lib/titles";
 import { ALL_TABS } from "@/lib/tabs";
 import { botEnvNames } from "@/lib/bots";
+import { daysInRange, resolveDateRange } from "@/lib/date-range";
 
 export type Visibility = "demo" | "live" | "blocked";
 
@@ -234,14 +235,18 @@ function moneyDays(
   }));
 }
 
-export async function getOverview() {
+export async function getOverview(params: { range?: string | null; from?: string | null; to?: string | null } = {}) {
   const data = await catalog();
+  const timeZone = data.stores[0]?.timezone ?? "America/Los_Angeles";
+  const today = storeToday(timeZone);
+  const range = resolveDateRange(params, today);
   const cards = data.stores.map((store) => {
-    const days = moneyDays(store.dailyStats);
-    const today = days[days.length - 1];
-    const last7 = days.slice(-7);
-    const revenue7 = last7.reduce((sum, day) => sum + day.revenue, 0);
-    const spend7 = last7.reduce((sum, day) => sum + day.adSpend, 0);
+    const days = daysInRange(moneyDays(store.dailyStats), range.start, range.end);
+    const revenue = days.reduce((sum, day) => sum + day.revenue, 0);
+    const adSpend = days.reduce((sum, day) => sum + day.adSpend, 0);
+    const platformConversionValue = days.reduce((sum, day) => sum + day.platformConversionValue, 0);
+    const profit = days.reduce((sum, day) => sum + day.profit, 0);
+    const orders = days.reduce((sum, day) => sum + day.orders, 0);
     return {
       id: store.id,
       name: store.name,
@@ -251,13 +256,30 @@ export async function getOverview() {
       country: store.country,
       products: store.products.length,
       openIssues: store.issues.filter((issue) => issue.status === "pending").length,
-      today,
-      revenue7,
-      spend7,
-      roas7: roas(revenue7, spend7),
+      days: days.map((day) => ({
+        date: day.date,
+        revenue: day.revenue,
+        adSpend: day.adSpend,
+        profit: day.profit,
+      })),
+      totals: {
+        revenue,
+        orders,
+        adSpend,
+        platformConversionValue,
+        profit,
+        roas: roas(revenue, adSpend),
+        platformRoas: roas(platformConversionValue, adSpend),
+      },
     };
   });
-  return { visibility: data.visibility, cards };
+  return {
+    visibility: data.visibility,
+    today,
+    minDate: windowStart(today, ADS_HISTORY_DAYS),
+    range,
+    cards,
+  };
 }
 
 export async function getStoreDetail() {

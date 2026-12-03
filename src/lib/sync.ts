@@ -2,6 +2,7 @@ import { prisma, prismaTokenCache } from "@/lib/db";
 import { env, googleAdsConfigFromEnv, isDemoMode, shopifyConfigFromEnv } from "@/lib/env";
 import { IntegrationError } from "@/lib/errors";
 import {
+  ADS_HISTORY_DAYS,
   EXPLORER_DAILY_OPERATION_LIMIT,
   MIN_SYNC_MINUTES,
   aggregateByOffer,
@@ -15,6 +16,7 @@ import {
   storeToday,
   toCampaignDaily,
   toShoppingRows,
+  windowStart,
   type WindowMetrics,
 } from "@/lib/google-ads-core";
 import { buildOfferIndex, matchOfferToProduct } from "@/lib/offer-id";
@@ -28,6 +30,15 @@ function gidTail(id: string): string {
   const parts = id.split("/");
   return parts[parts.length - 1] || id;
 }
+
+/** One calendar day earlier so timezone edges are not dropped from the order query. */
+function shiftIsoForQuery(iso: string): string {
+  const [year, month, day] = iso.split("-").map(Number);
+  const date = new Date(Date.UTC(year, month - 1, day));
+  date.setUTCDate(date.getUTCDate() - 1);
+  return date.toISOString().slice(0, 10);
+}
+
 
 async function quotaToday(): Promise<{ date: string; operations: number }> {
   const today = new Date().toISOString().slice(0, 10);
@@ -318,15 +329,19 @@ async function syncShopify(storeId: string): Promise<SyncNote> {
 }
 
 async function rebuildDailyFromOrders(storeId: string) {
-  const since = new Date();
-  since.setUTCDate(since.getUTCDate() - 29);
+  const store = await prisma.store.findUnique({ where: { id: storeId } });
+  const timeZone = store?.timezone || "America/Los_Angeles";
+  const today = storeToday(timeZone);
+  const start = windowStart(today, ADS_HISTORY_DAYS);
+  const since = new Date(`${shiftIsoForQuery(start)}T00:00:00.000Z`);
   const orders = await prisma.order.findMany({
     where: { storeId, createdAt: { gte: since } },
     include: { lines: true },
   });
   const byDay = new Map<string, typeof orders>();
   for (const order of orders) {
-    const key = order.createdAt.toISOString().slice(0, 10);
+    const key = storeToday(timeZone, order.createdAt);
+    if (key < start || key > today) continue;
     byDay.set(key, [...(byDay.get(key) ?? []), order]);
   }
   for (const [key, dayOrders] of byDay) {
@@ -500,7 +515,7 @@ async function syncGoogle(storeId: string, timeZone: string): Promise<SyncNote> 
   return {
     source: "google_ads",
     status: "success",
-    message: `Ran 2 GAQL reports (shopping_performance_view and campaign, ${today} and the 29 days before it) via ${token.mode === "service_account" ? "service account" : "OAuth refresh token"}. Matched ${matched} of ${byOffer.size} offer ids to Shopify products. Operations today: ${quota.operations + operations} / ${EXPLORER_DAILY_OPERATION_LIMIT}.`,
+    message: `Ran 2 GAQL reports (shopping_performance_view and campaign, ${today} and the ${ADS_HISTORY_DAYS - 1} days before it) via ${token.mode === "service_account" ? "service account" : "OAuth refresh token"}. Matched ${matched} of ${byOffer.size} offer ids to Shopify products. Operations today: ${quota.operations + operations} / ${EXPLORER_DAILY_OPERATION_LIMIT}.`,
   };
 }
 
