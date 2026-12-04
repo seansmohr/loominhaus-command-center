@@ -4,13 +4,14 @@ import { useMemo, useState } from "react";
 import { usd } from "@/lib/format";
 import { COMPARE_AT_RULE_LABELS, openCompareAtRows, type CompareAtRow } from "@/lib/product-tags";
 
-type Filter = "all" | "sale_30" | "clicks_30" | "sales_50";
+type Filter = "all" | "sale_30" | "clicks_30" | "sales_50" | "share_30";
 
 const CHIPS: { key: Filter; label: string }[] = [
   { key: "all", label: "All" },
   { key: "sale_30", label: "30% via sale" },
   { key: "clicks_30", label: "30% via clicks" },
   { key: "sales_50", label: "50%" },
+  { key: "share_30", label: "30% to hold share" },
 ];
 
 export function ProductsTable({ rows }: { rows: CompareAtRow[] }) {

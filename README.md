@@ -40,7 +40,7 @@ npm run build
 2. Set every production variable from the list below. Leave `DEMO_MODE` unset or `false`.
 3. Deploy with the included Dockerfile. The container runs `prisma migrate deploy` before `npm start`.
 4. Set the service health check path to `/api/health`.
-5. Optional cron: `GET /api/cron/sync` with `Authorization: Bearer $CRON_SECRET` every 30–60 minutes. The process also schedules itself from `SYNC_INTERVAL_MINUTES`. The daily Products snapshot at 7 AM PT is followed by a collection sort (`GET /api/cron/collections` with the same bearer token) so discounted products stay first in every collection; that sort also runs after a compare-at change or a newly published product (Shopify webhook).
+5. Optional cron: `GET /api/cron/sync` with `Authorization: Bearer $CRON_SECRET` every 30–60 minutes. The process also schedules itself from `SYNC_INTERVAL_MINUTES`. The daily Products snapshot at 7 AM PT keeps the share of active products with a compare-at in the 30–40% band (it lists top non-discounted performers to add a 30% compare-at if the share is under 30%, and flags if it is over 40%; it never writes prices to Shopify). That snapshot is followed by a collection sort (`GET /api/cron/collections` with the same bearer token) so discounted products stay first in every collection; that sort also runs after a compare-at change or a newly published product (Shopify webhook).
 
 The app listens on Railway's `PORT`.
 

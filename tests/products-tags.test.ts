@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { adTagFor, compareAtRecommendation, openCompareAtRows, type TagInput } from "@/lib/product-tags";
+import { adTagFor, compareAtRecommendation, discountShare, formatDiscountShare, openCompareAtRows, shareFillRows, type ShareFillInput, type TagInput } from "@/lib/product-tags";
 import { snapshotDue, type ProductsSnapshot } from "@/lib/product-snapshot";
 import { lifetimeSalesByProduct } from "@/lib/product-rules-run";
 import { DEFAULT_RULES } from "@/lib/rule-settings";
@@ -103,5 +103,73 @@ describe("Products tab hides already-set compare-ats", () => {
     const open = openCompareAtRows(rows);
     expect(open).toHaveLength(2);
     expect(open.every((row) => !row.alreadySet)).toBe(true);
+  });
+});
+
+
+const fillInput = (o: Partial<ShareFillInput> & { id: string; title: string }): ShareFillInput => ({
+  status: "ACTIVE",
+  variants: [{ price: 100, compareAtPrice: null }],
+  sales: 0,
+  clicks: 0,
+  spend: 0,
+  netRevenue: 0,
+  adDays: 5,
+  ...o,
+});
+
+describe("discount share band and share-fill recommendations", () => {
+  it("formats the header metric and flags under 30% or over 40%", () => {
+    const products = [
+      ...Array.from({ length: 5 }, (_, i) => ({ status: "ACTIVE", variants: [{ price: 100, compareAtPrice: 142.99 }] })),
+      ...Array.from({ length: 63 }, () => ({ status: "ACTIVE", variants: [{ price: 100, compareAtPrice: null }] })),
+    ];
+    const low = discountShare(products, DEFAULT_RULES);
+    expect(low).toMatchObject({ active: 68, withCompareAt: 5, band: "low", target: 35, targetCount: 24 });
+    expect(formatDiscountShare(low)).toBe("Discounted: 5 of 68 (7%)");
+
+    const mid = [
+      ...Array.from({ length: 24 }, () => ({ status: "ACTIVE", variants: [{ price: 100, compareAtPrice: 142.99 }] })),
+      ...Array.from({ length: 44 }, () => ({ status: "ACTIVE", variants: [{ price: 100, compareAtPrice: null }] })),
+    ];
+    expect(discountShare(mid, DEFAULT_RULES).band).toBe("ok");
+    expect(formatDiscountShare(discountShare(mid, DEFAULT_RULES))).toBe("Discounted: 24 of 68 (35%)");
+
+    const high = Array.from({ length: 10 }, () => ({ status: "ACTIVE", variants: [{ price: 100, compareAtPrice: 142.99 }] }));
+    expect(discountShare(high, DEFAULT_RULES).band).toBe("high");
+  });
+
+  it("lists top non-discounted performers until about 35% and skips REMOVE and ZOMBIE", () => {
+    const inputs: ShareFillInput[] = [
+      fillInput({ id: "keep", title: "Already discounted", variants: [{ price: 100, compareAtPrice: 142.99 }] }),
+      fillInput({ id: "salesy", title: "Has a sale", sales: 1, clicks: 2 }),
+      fillInput({ id: "clicky", title: "Many clicks", clicks: 6 }),
+      fillInput({ id: "remove", title: "REMOVE me", spend: 40 }),
+      fillInput({ id: "zombie", title: "Zombie", spend: 5, adDays: 60, variants: [{ price: 200, compareAtPrice: null }] }),
+      fillInput({ id: "quiet", title: "No data yet", clicks: 0 }),
+    ];
+    // 1 of 6 active is 17% — under 30%. Target 35% of 6 = 2, so need 1 more.
+    const rows = shareFillRows(inputs, [], DEFAULT_RULES);
+    expect(rows.map((r) => r.id)).toEqual(["salesy"]);
+    expect(rows[0]?.rule).toBe("share_30");
+    expect(rows[0]?.recommendedCompareAt).toBe(142.99);
+    expect(rows[0]?.alreadySet).toBe(false);
+    expect(rows.some((r) => r.id === "remove" || r.id === "zombie")).toBe(false);
+  });
+
+  it("does not add share-fill rows when open sale/click recs already cover the gap, or when share is in band", () => {
+    const discounted = fillInput({ id: "d", title: "D", variants: [{ price: 100, compareAtPrice: 142.99 }] });
+    const extra = fillInput({ id: "e", title: "E", clicks: 8 });
+    const rest = Array.from({ length: 4 }, (_, i) => fillInput({ id: `p${i}`, title: `P${i}` }));
+    // 1 of 6 discounted; an open 8-click rec covers the remaining slot to reach target 2.
+    const existing = [compareAtRecommendation(extra, DEFAULT_RULES)!];
+    expect(existing[0]?.alreadySet).toBe(false);
+    expect(shareFillRows([discounted, extra, ...rest], existing, DEFAULT_RULES)).toEqual([]);
+
+    const ok = [
+      ...Array.from({ length: 24 }, (_, i) => fillInput({ id: `d${i}`, title: `D${i}`, variants: [{ price: 100, compareAtPrice: 142.99 }] })),
+      ...Array.from({ length: 44 }, (_, i) => fillInput({ id: `n${i}`, title: `N${i}`, clicks: 3 })),
+    ];
+    expect(shareFillRows(ok, [], DEFAULT_RULES)).toEqual([]);
   });
 });

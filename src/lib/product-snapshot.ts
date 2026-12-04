@@ -1,6 +1,6 @@
 import { prisma } from "@/lib/db";
 import { storeToday } from "@/lib/google-ads-core";
-import { compareAtRecommendation, type CompareAtRow } from "@/lib/product-tags";
+import { compareAtRecommendation, discountShare, shareFillRows, type CompareAtRow, type DiscountShare } from "@/lib/product-tags";
 import { getRuleSettings, loadRuleInputs } from "@/lib/product-rules-run";
 import { runSync } from "@/lib/sync";
 import { runCollectionSort } from "@/lib/collection-sort";
@@ -16,22 +16,34 @@ export type ProductsSnapshot = {
   trigger: "daily" | "manual" | "first_view";
   activeProducts: number;
   adsStart: string | null;
+  /** Share of ACTIVE products with a compare-at above the selling price. */
+  share?: DiscountShare;
   rows: CompareAtRow[];
 };
 
 export async function buildProductsSnapshot(storeId: string, trigger: ProductsSnapshot["trigger"]): Promise<ProductsSnapshot> {
   const rules = await getRuleSettings();
   const { inputs, adsStart } = await loadRuleInputs(storeId);
-  const rows = inputs
-    .map((row) => compareAtRecommendation(row.input, rules))
-    .filter((row): row is CompareAtRow => row != null)
-    .sort((a, b) => Number(a.alreadySet) - Number(b.alreadySet) || b.discountPct - a.discountPct || b.sales - a.sales || b.clicks - a.clicks);
+  const shareInputs = inputs.map((row) => ({
+    ...row.input,
+    netRevenue: row.input.netRevenue,
+    adDays: row.advertisedDays,
+  }));
+  const ruleRows = shareInputs
+    .map((input) => compareAtRecommendation(input, rules))
+    .filter((row): row is CompareAtRow => row != null);
+  const fillRows = shareFillRows(shareInputs, ruleRows, rules);
+  const rows = [...ruleRows, ...fillRows].sort(
+    (a, b) => Number(a.alreadySet) - Number(b.alreadySet) || b.discountPct - a.discountPct || b.sales - a.sales || b.clicks - a.clicks,
+  );
+  const share = discountShare(shareInputs, rules);
   const snapshot: ProductsSnapshot = {
     at: new Date().toISOString(),
     day: storeToday(ZONE),
     trigger,
-    activeProducts: inputs.filter((row) => row.input.status.toUpperCase() === "ACTIVE").length,
+    activeProducts: share.active,
     adsStart,
+    share,
     rows,
   };
   await prisma.setting.upsert({ where: { key: KEY }, create: { key: KEY, value: snapshot }, update: { value: snapshot } });

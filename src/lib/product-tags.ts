@@ -1,4 +1,4 @@
-import { compareAtFor, sellingPriceOf, spendPctOfPrice } from "@/lib/product-rules";
+import { compareAtFor, compareAtShare, sellingPriceOf, spendPctOfPrice } from "@/lib/product-rules";
 import type { RuleSettings } from "@/lib/rule-settings";
 
 export type AdTag = "REMOVE" | "IMPROVE" | "ZOMBIE";
@@ -70,12 +70,13 @@ export function adTagFor(input: TagInput, rules: RuleSettings): TagResult {
   return none;
 }
 
-export type CompareAtRule = "sales_50" | "sale_30" | "clicks_30";
+export type CompareAtRule = "sales_50" | "sale_30" | "clicks_30" | "share_30";
 
 export const COMPARE_AT_RULE_LABELS: Record<CompareAtRule, string> = {
   sales_50: "50% via sales",
   sale_30: "30% via sale",
   clicks_30: "30% via clicks",
+  share_30: "30% to hold share",
 };
 
 export type CompareAtInput = {
@@ -152,3 +153,103 @@ export function compareAtRecommendation(input: CompareAtInput, rules: RuleSettin
     alreadySet: current != null && current >= recommended,
   };
 }
+
+export type ShareFillInput = CompareAtInput & { netRevenue: number; adDays: number };
+
+export type DiscountShare = {
+  active: number;
+  withCompareAt: number;
+  pct: number | null;
+  min: number;
+  max: number;
+  target: number;
+  targetCount: number;
+  band: "low" | "ok" | "high";
+};
+
+export function hasVisibleCompareAt(variants: { price: number; compareAtPrice: number | null }[]): boolean {
+  return variants.some((v) => v.compareAtPrice != null && v.compareAtPrice > v.price);
+}
+
+/** Midpoint of the 30–40% cap, used when the share is too low and we need to top up. */
+export function shareTargetPct(rules: RuleSettings): number {
+  return Math.round((rules.capMinPct + rules.capMaxPct) / 2);
+}
+
+export function discountShare(
+  products: { status: string; variants: { price: number; compareAtPrice: number | null }[] }[],
+  rules: RuleSettings,
+): DiscountShare {
+  const { active, withCompareAt, pct } = compareAtShare(products);
+  const min = rules.capMinPct;
+  const max = rules.capMaxPct;
+  const target = shareTargetPct(rules);
+  const targetCount = active ? Math.round((active * target) / 100) : 0;
+  let band: DiscountShare["band"] = "ok";
+  if (pct != null && pct < min) band = "low";
+  else if (pct != null && pct > max) band = "high";
+  return { active, withCompareAt, pct, min, max, target, targetCount, band };
+}
+
+/**
+ * When fewer than capMinPct of active products have a compare-at, recommend a 30% compare-at
+ * on the top remaining performers (sales, then clicks, then spend) until about the 35% target.
+ * Skips REMOVE and ZOMBIE. Does not write to Shopify.
+ */
+export function shareFillRows(inputs: ShareFillInput[], existing: CompareAtRow[], rules: RuleSettings): CompareAtRow[] {
+  const share = discountShare(inputs, rules);
+  if (share.band !== "low") return [];
+  const listedOpen = new Set(existing.filter((row) => !row.alreadySet).map((row) => row.id));
+  const stillNeeded = Math.max(0, share.targetCount - share.withCompareAt - listedOpen.size);
+  if (stillNeeded === 0) return [];
+  const candidates = inputs
+    .filter((product) => {
+      if (product.status.toUpperCase() !== "ACTIVE") return false;
+      if (hasVisibleCompareAt(product.variants)) return false;
+      if (listedOpen.has(product.id)) return false;
+      const { min } = sellingPriceOf(product.variants);
+      const tag = adTagFor(
+        {
+          status: product.status,
+          spend: product.spend,
+          sales: product.sales,
+          netRevenue: product.netRevenue,
+          price: min,
+          adDays: product.adDays,
+        },
+        rules,
+      );
+      return tag.tag !== "REMOVE" && tag.tag !== "ZOMBIE";
+    })
+    .sort((a, b) => b.sales - a.sales || b.clicks - a.clicks || b.spend - a.spend || a.title.localeCompare(b.title));
+
+  const rows: CompareAtRow[] = [];
+  for (const product of candidates) {
+    if (rows.length >= stillNeeded) break;
+    const { min, max } = sellingPriceOf(product.variants);
+    if (min == null) continue;
+    const recommended = compareAtFor(min, 30);
+    rows.push({
+      id: product.id,
+      title: product.title,
+      price: min,
+      priceMax: max,
+      currentCompareAt: null,
+      recommendedCompareAt: recommended,
+      discountPct: 30,
+      rule: "share_30",
+      reason: `Share is ${share.pct?.toFixed(0)}% (${share.withCompareAt} of ${share.active}); add a 30% compare-at so discounted products stay near ${share.target}%.`,
+      sales: product.sales,
+      clicks: product.clicks,
+      spend: product.spend,
+      alreadySet: false,
+    });
+  }
+  return rows;
+}
+
+export function formatDiscountShare(share: DiscountShare): string {
+  const pct = share.pct == null ? "—" : `${Math.round(share.pct)}%`;
+  return `Discounted: ${share.withCompareAt} of ${share.active} (${pct})`;
+}
+
