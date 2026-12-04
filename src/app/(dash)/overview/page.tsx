@@ -3,7 +3,7 @@ import { DateRangePicker } from "@/components/date-range-picker";
 import { TrendChart } from "@/components/charts";
 import { getOverview } from "@/lib/queries";
 import { parseDateRangeParams } from "@/lib/date-range";
-import { usd, roasText, roasTone, dateTime } from "@/lib/format";
+import { usd, roasText, roasTone, dateTime, pct, eventsText } from "@/lib/format";
 import Link from "next/link";
 
 export const dynamic = "force-dynamic";
@@ -55,7 +55,7 @@ export default async function OverviewPage({
                 <Metric label="Platform ROAS" value={roasText(store.totals.platformRoas)} hint="Conversion value / spend" tone={roasTone(store.totals.platformRoas)} />
                 <Metric label="Profit" value={usd(store.totals.profit)} />
               </div>
-              <div className="mt-2 grid grid-cols-2 gap-2 md:grid-cols-3 xl:grid-cols-6">
+              <div className="mt-2 grid grid-cols-2 gap-2 md:grid-cols-4 xl:grid-cols-8">
                 <Metric label="Average CPC" value={store.totals.cpc == null ? "—" : usd(store.totals.cpc)} hint="Spend / clicks" />
                 <Metric label="Clicks" value={store.totals.clicks.toLocaleString("en-US")} />
                 <Metric label="Impressions" value={store.totals.impressions.toLocaleString("en-US")} />
@@ -66,15 +66,19 @@ export default async function OverviewPage({
                 />
                 <Metric label="Profit %" value={store.totals.profitPct == null ? "—" : `${store.totals.profitPct.toFixed(1)}%`} hint="Profit / net revenue" />
                 <Metric
-                  label="Add-to-cart rate"
-                  value={data.analytics?.status === "ok" ? `${(data.analytics.atcRate * 100).toFixed(2)}%` : "—"}
-                  hint={
-                    data.analytics?.status === "ok"
-                      ? `Shopify Analytics, ${data.analytics.window}. Target about 5%`
-                      : data.analytics?.status === "unavailable"
-                        ? `Not available from the Shopify API: ${data.analytics.message}`
-                        : "Not synced yet"
-                  }
+                  label="Add to cart"
+                  value={eventsText(store.totals.atc)}
+                  hint="WeTracked add-to-cart events attributed to ads, not all store traffic"
+                />
+                <Metric
+                  label="ATC rate"
+                  value={store.totals.atcRate == null ? "—" : pct(store.totals.atcRate * 100)}
+                  hint="Ad-attributed add to cart / clicks"
+                />
+                <Metric
+                  label="Checkout rate"
+                  value={store.totals.checkoutRate == null ? "—" : pct(store.totals.checkoutRate * 100)}
+                  hint="Ad-attributed WeTracked begin checkout / clicks"
                 />
               </div>
               <div className="mt-3 flex flex-wrap items-baseline gap-x-6 gap-y-1 text-sm text-muted-foreground">

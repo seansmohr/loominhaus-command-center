@@ -17,7 +17,7 @@ import {
 } from "@/lib/calculations";
 import { classifyShipment } from "@/lib/tracking";
 import { mergeSettings, type AppSettings } from "@/lib/settings";
-import { ADS_HISTORY_DAYS, googleAdsAuthMode, parseServiceAccountJson, storeToday, windowStart } from "@/lib/google-ads-core";
+import { ADS_HISTORY_DAYS, googleAdsAuthMode, parseServiceAccountJson, storeToday, windowStart, eventRate } from "@/lib/google-ads-core";
 import { shopifyConnection } from "@/lib/shopify";
 import { getSupplier } from "@/lib/supplier";
 import { titleIssues } from "@/lib/titles";
@@ -47,16 +47,24 @@ export async function getSettings(): Promise<AppSettings> {
 }
 
 function windowOf(
-  metrics: { windowDays: number; spend: unknown; conversionValue: unknown; clicks: number; impressions: number; refunds: unknown }[],
+  metrics: { windowDays: number; spend: unknown; conversionValue: unknown; clicks: number; impressions: number; refunds: unknown; atc?: unknown; checkouts?: unknown; purchases?: unknown }[],
   days: number,
 ) {
   const row = metrics.find((metric) => metric.windowDays === days);
+  const clicks = row?.clicks ?? 0;
+  const atc = num(row?.atc);
+  const checkouts = num(row?.checkouts);
   return {
     spend: num(row?.spend),
     conversionValue: num(row?.conversionValue),
-    clicks: row?.clicks ?? 0,
+    clicks,
     impressions: row?.impressions ?? 0,
     refunds: num(row?.refunds),
+    atc,
+    checkouts,
+    purchases: num(row?.purchases),
+    atcRate: eventRate(atc, clicks),
+    checkoutRate: eventRate(checkouts, clicks),
   };
 }
 
@@ -80,7 +88,7 @@ function productRows(
       shopifyVariantId: string;
       inventoryQty: number;
     }[];
-    metrics: { windowDays: number; spend: unknown; conversionValue: unknown; clicks: number; impressions: number; refunds: unknown }[];
+    metrics: { windowDays: number; spend: unknown; conversionValue: unknown; clicks: number; impressions: number; refunds: unknown; atc?: unknown; checkouts?: unknown; purchases?: unknown }[];
   }[],
   nets: Map<string, { d7: number; d14: number; d30: number }> = new Map(),
 ) {
@@ -236,6 +244,10 @@ function moneyDays(
     platformConversionValue: unknown;
     clicks?: number;
     impressions?: number;
+    atc?: unknown;
+    checkouts?: unknown;
+    purchases?: unknown;
+    pageviews?: unknown;
   }[],
 ) {
   return stats.map((day) => ({
@@ -246,6 +258,10 @@ function moneyDays(
     platformConversionValue: num(day.platformConversionValue),
     clicks: day.clicks ?? 0,
     impressions: day.impressions ?? 0,
+    atc: num(day.atc),
+    checkouts: num(day.checkouts),
+    purchases: num(day.purchases),
+    pageviews: num(day.pageviews),
     ...(() => {
       const figures = profitFigures({
         revenue: num(day.revenue),
@@ -327,6 +343,9 @@ export async function getOverview(params: { range?: string | null; from?: string
     const orders = days.reduce((sum, day) => sum + day.orders, 0);
     const clicks = days.reduce((sum, day) => sum + day.clicks, 0);
     const impressions = days.reduce((sum, day) => sum + day.impressions, 0);
+    const atc = days.reduce((sum, day) => sum + day.atc, 0);
+    const checkouts = days.reduce((sum, day) => sum + day.checkouts, 0);
+    const purchases = days.reduce((sum, day) => sum + day.purchases, 0);
     const cogs = days.reduce((sum, day) => sum + day.cogs, 0);
     return {
       id: store.id,
@@ -353,6 +372,11 @@ export async function getOverview(params: { range?: string | null; from?: string
         platformRoas: roas(platformConversionValue, adSpend),
         clicks,
         impressions,
+        atc,
+        checkouts,
+        purchases,
+        atcRate: eventRate(atc, clicks),
+        checkoutRate: eventRate(checkouts, clicks),
         cpc: cpc(adSpend, clicks),
         cogs,
         breakEvenRoas: cogs > 0 ? breakEvenRoas(revenue, cogs) : null,
@@ -431,11 +455,15 @@ export async function getAds() {
       lifeSales: l?.sales ?? 0,
     };
   });
+  const funnel = await prisma.setting.findUnique({ where: { key: "googleAdsFunnelLastSync" } });
+  const funnelMeta = (funnel?.value ?? null) as { productLevel?: boolean; d30?: { atc: number; checkouts: number; purchases: number; pageviews: number } } | null;
   return {
     visibility: data.visibility,
     google: integrationSummary().googleAds,
     rows,
     tags,
+    funnelProductLevel: funnelMeta?.productLevel ?? null,
+    funnelD30: funnelMeta?.d30 ?? null,
   };
 }
 
@@ -458,7 +486,21 @@ export async function getPerformance() {
         const revenue = slice.reduce((total, day) => total + day.netRevenue, 0);
         const adSpend = slice.reduce((total, day) => total + day.adSpend, 0);
         const platform = slice.reduce((total, day) => total + day.platformConversionValue, 0);
-        return { revenue, adSpend, platform, roas: roas(revenue, adSpend), platformRoas: roas(platform, adSpend) };
+        const clicks = slice.reduce((total, day) => total + day.clicks, 0);
+        const atc = slice.reduce((total, day) => total + day.atc, 0);
+        const checkouts = slice.reduce((total, day) => total + day.checkouts, 0);
+        return {
+          revenue,
+          adSpend,
+          platform,
+          clicks,
+          atc,
+          checkouts,
+          atcRate: eventRate(atc, clicks),
+          checkoutRate: eventRate(checkouts, clicks),
+          roas: roas(revenue, adSpend),
+          platformRoas: roas(platform, adSpend),
+        };
       };
       return {
         id: store.id,

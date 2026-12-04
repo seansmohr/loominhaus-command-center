@@ -34,12 +34,12 @@ export default async function ProfitPage() {
             <p className="text-sm text-muted-foreground">
               Break-even ROAS {ber == null ? "—" : ber.toFixed(2)} (net revenue / (net revenue - COGS)) · Blended ROAS{" "}
               {totals.adSpend > 0 ? (netRevenue / totals.adSpend).toFixed(2) : "—"} · Profit %{" "}
-              {netRevenue > 0 ? `${((totals.profit / netRevenue) * 100).toFixed(1)}%` : "—"} · Add-to-cart rate{" "}
-              {data.analytics?.status === "ok"
-                ? `${(data.analytics.atcRate * 100).toFixed(2)}% (Shopify Analytics, ${data.analytics.window})`
-                : data.analytics?.status === "unavailable"
-                  ? `— (not available from the Shopify API: ${data.analytics.message})`
-                  : "— (not synced yet)"}
+              {netRevenue > 0 ? `${((totals.profit / netRevenue) * 100).toFixed(1)}%` : "—"} · ATC rate{" "}
+              {(() => {
+                const clicks = store.days.reduce((sum, day) => sum + day.clicks, 0);
+                const atc = store.days.reduce((sum, day) => sum + day.atc, 0);
+                return clicks > 0 ? `${((atc / clicks) * 100).toFixed(1)}% (WeTracked, ad-attributed)` : "—";
+              })()}
             </p>
             <TrendChart data={store.days} lines={[{ key: "profit", name: "Profit", color: "#34d399" }, { key: "revenue", name: "Revenue", color: "#60a5fa" }]} />
             <div className="overflow-auto rounded-xl ring-1 ring-foreground/10">

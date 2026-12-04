@@ -34,6 +34,12 @@ export function pct(value: number | null | undefined, digits = 1): string {
   return `${value.toFixed(digits)}%`;
 }
 
+export function eventsText(value: number | null | undefined): string {
+  if (value == null || Number.isNaN(value)) return "—";
+  const rounded = Math.round(value * 10) / 10;
+  return Number.isInteger(rounded) ? String(rounded) : rounded.toFixed(1);
+}
+
 export function roasText(value: number | null | undefined): string {
   if (value == null || Number.isNaN(value)) return "—";
   return value.toFixed(2);

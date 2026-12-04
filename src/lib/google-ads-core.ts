@@ -59,6 +59,71 @@ WHERE ${dateRangeClause(today, days)}
 `.trim();
 }
 
+
+/** WeTracked conversion actions by day at the account level. */
+export function customerConversionGaql(today: string, days = ADS_HISTORY_DAYS): string {
+  return `
+SELECT
+  segments.date,
+  segments.conversion_action_name,
+  metrics.all_conversions
+FROM customer
+WHERE ${dateRangeClause(today, days)}
+`.trim();
+}
+
+/** Per-product conversion actions. shopping_performance_view may reject conversion_action_name; the sync falls back. */
+export function shoppingConversionGaql(today: string, days = ADS_HISTORY_DAYS): string {
+  return `
+SELECT
+  segments.date,
+  segments.product_item_id,
+  segments.conversion_action_name,
+  metrics.all_conversions
+FROM shopping_performance_view
+WHERE ${dateRangeClause(today, days)}
+`.trim();
+}
+
+export type FunnelKind = "atc" | "checkout" | "purchase" | "pageview";
+
+/** Only WeTracked conversion actions, matched by name. */
+export function classifyWeTrackedAction(name: string): FunnelKind | null {
+  const n = name.toLowerCase();
+  if (!n.includes("wetrack")) return null;
+  if (n.includes("add to cart")) return "atc";
+  if (n.includes("begin checkout") || n.includes("checkout")) return "checkout";
+  if (n.includes("purchase")) return "purchase";
+  if (n.includes("pageview") || n.includes("page view")) return "pageview";
+  return null;
+}
+
+export type ConversionRow = {
+  date: string;
+  offerId: string | null;
+  action: FunnelKind;
+  allConversions: number;
+};
+
+export type FunnelCounts = { atc: number; checkouts: number; purchases: number; pageviews: number };
+
+export function emptyFunnel(): FunnelCounts {
+  return { atc: 0, checkouts: 0, purchases: 0, pageviews: 0 };
+}
+
+export function addFunnel(target: FunnelCounts, row: ConversionRow) {
+  if (row.action === "atc") target.atc += row.allConversions;
+  else if (row.action === "checkout") target.checkouts += row.allConversions;
+  else if (row.action === "purchase") target.purchases += row.allConversions;
+  else target.pageviews += row.allConversions;
+}
+
+export function eventRate(events: number, clicks: number): number | null {
+  if (!(clicks > 0)) return null;
+  return events / clicks;
+}
+
+
 export type ServiceAccountKey = {
   client_email: string;
   private_key: string;
@@ -485,6 +550,67 @@ export function windowStart(today: string, days: number): string {
   date.setUTCDate(date.getUTCDate() - (days - 1));
   return date.toISOString().slice(0, 10);
 }
+
+
+export function toConversionRows(raw: Record<string, unknown>[]): ConversionRow[] {
+  const rows: ConversionRow[] = [];
+  for (const row of raw) {
+    const segments = (row.segments ?? {}) as Record<string, unknown>;
+    const metrics = (row.metrics ?? {}) as Record<string, unknown>;
+    const date = String(segments.date ?? "");
+    if (!date) continue;
+    const action = classifyWeTrackedAction(String(segments.conversionActionName ?? ""));
+    if (!action) continue;
+    const offer = segments.productItemId == null || String(segments.productItemId) === "" ? null : String(segments.productItemId);
+    rows.push({
+      date,
+      offerId: offer,
+      action,
+      allConversions: asNumber(metrics.allConversions),
+    });
+  }
+  return rows;
+}
+
+export function aggregateFunnelByDate(rows: ConversionRow[]): Map<string, FunnelCounts> {
+  const map = new Map<string, FunnelCounts>();
+  for (const row of rows) {
+    const current = map.get(row.date) ?? emptyFunnel();
+    addFunnel(current, row);
+    map.set(row.date, current);
+  }
+  return map;
+}
+
+export function aggregateFunnelByOffer(rows: ConversionRow[], today: string) {
+  const start7 = windowStart(today, 7);
+  const start14 = windowStart(today, 14);
+  const start30 = windowStart(today, 30);
+  const map = new Map<string, { d7: FunnelCounts; d14: FunnelCounts; d30: FunnelCounts; life: FunnelCounts }>();
+  for (const row of rows) {
+    if (!row.offerId || row.date > today) continue;
+    const current = map.get(row.offerId) ?? { d7: emptyFunnel(), d14: emptyFunnel(), d30: emptyFunnel(), life: emptyFunnel() };
+    addFunnel(current.life, row);
+    if (row.date >= start30) addFunnel(current.d30, row);
+    if (row.date >= start14) addFunnel(current.d14, row);
+    if (row.date >= start7) addFunnel(current.d7, row);
+    map.set(row.offerId, current);
+  }
+  return map;
+}
+
+export function sumFunnelInRange(byDate: Map<string, FunnelCounts>, start: string, end: string): FunnelCounts {
+  const total = emptyFunnel();
+  for (const [date, counts] of byDate) {
+    if (date < start || date > end) continue;
+    total.atc += counts.atc;
+    total.checkouts += counts.checkouts;
+    total.purchases += counts.purchases;
+    total.pageviews += counts.pageviews;
+  }
+  return total;
+}
+
 
 function emptyWindow(): WindowMetrics {
   return { spend: 0, conversionValue: 0, clicks: 0, impressions: 0 };

@@ -6,18 +6,27 @@ import {
   EXPLORER_DAILY_OPERATION_LIMIT,
   MIN_SYNC_MINUTES,
   aggregateByOffer,
+  aggregateFunnelByDate,
+  aggregateFunnelByOffer,
   campaignDailyGaql,
+  customerConversionGaql,
+  emptyFunnel,
+  eventRate,
   getGoogleAdsAccessToken,
   googleAdsAuthMode,
   isGoogleAdsCustomerId,
   googleAdsSearch,
   quotaAllows,
+  shoppingConversionGaql,
   shoppingPerformanceGaql,
   storeToday,
+  sumFunnelInRange,
   toCampaignDaily,
+  toConversionRows,
   toShoppingRows,
   windowStart,
   inclusiveDays,
+  type FunnelCounts,
   type WindowMetrics,
 } from "@/lib/google-ads-core";
 import { buildOfferIndex, matchOfferToProduct } from "@/lib/offer-id";
@@ -401,6 +410,10 @@ export async function rebuildDailyFromOrders(storeId: string) {
       platformConversionValue: existing?.platformConversionValue ?? 0,
       clicks: existing?.clicks ?? 0,
       impressions: existing?.impressions ?? 0,
+      atc: existing?.atc ?? 0,
+      checkouts: existing?.checkouts ?? 0,
+      purchases: existing?.purchases ?? 0,
+      pageviews: existing?.pageviews ?? 0,
     };
     await prisma.dailyStat.upsert({
       where: { storeId_date: { storeId, date: new Date(`${key}T00:00:00.000Z`) } },
@@ -408,6 +421,142 @@ export async function rebuildDailyFromOrders(storeId: string) {
       update: data,
     });
   }
+}
+
+
+function round4(value: number): number {
+  return Math.round(value * 10000) / 10000;
+}
+
+function funnelFields(counts: FunnelCounts) {
+  return {
+    atc: round4(counts.atc),
+    checkouts: round4(counts.checkouts),
+    purchases: round4(counts.purchases),
+    pageviews: round4(counts.pageviews),
+  };
+}
+
+async function syncWeTrackedFunnel(options: {
+  storeId: string;
+  today: string;
+  customerId: string;
+  loginCustomerId?: string;
+  accessToken: string;
+  apiVersion?: string;
+  offerIndex?: ReturnType<typeof buildOfferIndex<{ id: string; shopifyProductId: string; variants: { sku: string; shopifyVariantId: string }[] }>>;
+}): Promise<{ operations: number; productLevel: boolean; d30: FunnelCounts; message: string; error?: string }> {
+  let operations = 0;
+  let productLevel = false;
+  let productError: string | null = null;
+  let productRaw: Record<string, unknown>[] = [];
+  const search = (query: string) =>
+    googleAdsSearch({
+      customerId: options.customerId,
+      loginCustomerId: options.loginCustomerId,
+      accessToken: options.accessToken,
+      query,
+      apiVersion: options.apiVersion,
+    });
+  try {
+    const productQuery = await search(shoppingConversionGaql(options.today));
+    operations += productQuery.operations;
+    productRaw = productQuery.rows;
+    productLevel = toConversionRows(productRaw).some((row) => row.offerId);
+    if (!productLevel && productRaw.length) {
+      productError = "shopping_performance_view returned conversion rows without a product item id.";
+    }
+  } catch (error) {
+    productError = error instanceof Error ? error.message : "Product-level conversion query failed.";
+  }
+  let accountRaw: Record<string, unknown>[] = [];
+  try {
+    const accountQuery = await search(customerConversionGaql(options.today));
+    operations += accountQuery.operations;
+    accountRaw = accountQuery.rows;
+  } catch (error) {
+    const message = error instanceof Error ? error.message : "Account-level conversion query failed.";
+    return { operations, productLevel: false, d30: emptyFunnel(), message: message, error: message };
+  }
+  const byDate = aggregateFunnelByDate(toConversionRows(accountRaw));
+  for (const [date, counts] of byDate) {
+    const day = new Date(`${date}T00:00:00.000Z`);
+    const existing = await prisma.dailyStat.findUnique({ where: { storeId_date: { storeId: options.storeId, date: day } } });
+    const fields = funnelFields(counts);
+    if (existing) {
+      await prisma.dailyStat.update({ where: { id: existing.id }, data: fields });
+    } else {
+      await prisma.dailyStat.create({
+        data: {
+          storeId: options.storeId,
+          date: day,
+          revenue: 0,
+          orders: 0,
+          refunds: 0,
+          cogs: 0,
+          fees: 0,
+          sessions: 0,
+          conversionRate: 0,
+          adSpend: 0,
+          platformConversionValue: 0,
+          clicks: 0,
+          impressions: 0,
+          ...fields,
+        },
+      });
+    }
+  }
+  // Zero out dates in the window that used to have funnel counts but disappeared (none expected).
+  const start30 = windowStart(options.today, 30);
+  const d30 = sumFunnelInRange(byDate, start30, options.today);
+  let matchedProducts = 0;
+  if (productLevel) {
+    const index = options.offerIndex ?? buildOfferIndex(await prisma.product.findMany({ where: { storeId: options.storeId }, include: { variants: true } }));
+    const byOffer = aggregateFunnelByOffer(toConversionRows(productRaw), options.today);
+    const byProduct = new Map<string, { d7: FunnelCounts; d14: FunnelCounts; d30: FunnelCounts; life: FunnelCounts }>();
+    for (const [offerId, windows] of byOffer) {
+      const product = matchOfferToProduct(offerId, index);
+      if (!product) continue;
+      matchedProducts += 1;
+      const current = byProduct.get(product.id) ?? { d7: emptyFunnel(), d14: emptyFunnel(), d30: emptyFunnel(), life: emptyFunnel() };
+      for (const key of ["d7", "d14", "d30", "life"] as const) {
+        current[key].atc += windows[key].atc;
+        current[key].checkouts += windows[key].checkouts;
+        current[key].purchases += windows[key].purchases;
+        current[key].pageviews += windows[key].pageviews;
+      }
+      byProduct.set(product.id, current);
+    }
+    for (const [productId, windows] of byProduct) {
+      for (const [windowDays, counts] of [[7, windows.d7], [14, windows.d14], [30, windows.d30], [0, windows.life]] as const) {
+        const fields = { atc: round4(counts.atc), checkouts: round4(counts.checkouts), purchases: round4(counts.purchases) };
+        const existing = await prisma.productAdMetric.findUnique({ where: { productId_windowDays: { productId, windowDays } } });
+        if (existing) {
+          await prisma.productAdMetric.update({ where: { id: existing.id }, data: fields });
+        } else {
+          await prisma.productAdMetric.create({
+            data: { productId, windowDays, spend: 0, conversionValue: 0, clicks: 0, impressions: 0, ...fields },
+          });
+        }
+      }
+    }
+  }
+  const clicks30 = (
+    await prisma.dailyStat.findMany({
+      where: { storeId: options.storeId, date: { gte: new Date(`${start30}T00:00:00.000Z`), lte: new Date(`${options.today}T00:00:00.000Z`) } },
+    })
+  ).reduce((sum, day) => sum + day.clicks, 0);
+  const atcRate = eventRate(d30.atc, clicks30);
+  await prisma.setting.upsert({
+    where: { key: "googleAdsFunnelLastSync" },
+    create: { key: "googleAdsFunnelLastSync", value: { at: new Date().toISOString(), productLevel, d30, productError } },
+    update: { value: { at: new Date().toISOString(), productLevel, d30, productError } },
+  });
+  const level = productLevel
+    ? `Per-product funnel matched ${matchedProducts} offer ids.`
+    : `Product-level conversion actions are not available (${productError ?? "no product item ids"}); Overview uses the account totals.`;
+  const message = `WeTracked 30D (ad-attributed, not all store traffic): ${round4(d30.atc)} add to cart, ${round4(d30.checkouts)} checkouts, ${round4(d30.purchases)} purchases, ${round4(d30.pageviews)} pageviews${atcRate == null ? "" : `, ATC rate ${(atcRate * 100).toFixed(1)}%`}. ${level}`;
+  return { operations, productLevel, d30, message };
 }
 
 async function syncGoogle(storeId: string, timeZone: string): Promise<SyncNote> {
@@ -423,7 +572,10 @@ async function syncGoogle(storeId: string, timeZone: string): Promise<SyncNote> 
   }
   const last = await prisma.setting.findUnique({ where: { key: "googleAdsLastSync" } });
   const lastMs = typeof last?.value === "string" ? Date.parse(last.value) : 0;
-  if (lastMs && Date.now() - lastMs < MIN_SYNC_MINUTES * 60 * 1000) {
+  const funnelLast = await prisma.setting.findUnique({ where: { key: "googleAdsFunnelLastSync" } });
+  const recentCore = Boolean(lastMs && Date.now() - lastMs < MIN_SYNC_MINUTES * 60 * 1000);
+  const needsFunnel = !funnelLast;
+  if (recentCore && !needsFunnel) {
     return {
       source: "google_ads",
       status: "skipped",
@@ -431,7 +583,7 @@ async function syncGoogle(storeId: string, timeZone: string): Promise<SyncNote> 
     };
   }
   const quota = await quotaToday();
-  if (!quotaAllows(quota.operations, 2)) {
+  if (!quotaAllows(quota.operations, recentCore ? 2 : 4)) {
     return {
       source: "google_ads",
       status: "skipped",
@@ -448,6 +600,22 @@ async function syncGoogle(storeId: string, timeZone: string): Promise<SyncNote> 
   }
   const token = await getGoogleAdsAccessToken({ config, cache: prismaTokenCache() });
   const today = storeToday(timeZone || "America/Los_Angeles");
+  if (recentCore && needsFunnel) {
+    const funnel = await syncWeTrackedFunnel({
+      storeId,
+      today,
+      customerId: config.customerId as string,
+      loginCustomerId: config.loginCustomerId,
+      accessToken: token.accessToken,
+      apiVersion: config.apiVersion,
+    });
+    await saveQuota(quota.date, quota.operations + funnel.operations);
+    return {
+      source: "google_ads",
+      status: funnel.error ? "error" : "success",
+      message: `Spend reports were pulled ${Math.round((Date.now() - lastMs) / 60000)} minutes ago, so only the WeTracked conversion funnel was refreshed. ${funnel.message}`,
+    };
+  }
   const shopping = await googleAdsSearch({
     customerId: config.customerId as string,
     loginCustomerId: config.loginCustomerId,
@@ -553,7 +721,16 @@ async function syncGoogle(storeId: string, timeZone: string): Promise<SyncNote> 
       },
     });
   }
-  const operations = shopping.operations + campaigns.operations;
+  const funnel = await syncWeTrackedFunnel({
+    storeId,
+    today,
+    customerId: config.customerId as string,
+    loginCustomerId: config.loginCustomerId,
+    accessToken: token.accessToken,
+    apiVersion: config.apiVersion,
+    offerIndex: index,
+  });
+  const operations = shopping.operations + campaigns.operations + funnel.operations;
   await saveQuota(quota.date, quota.operations + operations);
   await prisma.setting.upsert({
     where: { key: "googleAdsLastSync" },
@@ -562,8 +739,8 @@ async function syncGoogle(storeId: string, timeZone: string): Promise<SyncNote> 
   });
   return {
     source: "google_ads",
-    status: "success",
-    message: `Ran 2 GAQL reports (shopping_performance_view and campaign, ${today} and the ${ADS_HISTORY_DAYS - 1} days before it) via ${token.mode === "service_account" ? "service account" : "OAuth refresh token"}. Matched ${matched} of ${byOffer.size} offer ids to Shopify products. Operations today: ${quota.operations + operations} / ${EXPLORER_DAILY_OPERATION_LIMIT}.`,
+    status: funnel.error ? "error" : "success",
+    message: `Ran ${2 + (funnel.operations)} GAQL reports (shopping_performance_view, campaign, and WeTracked conversion actions, ${today} and the ${ADS_HISTORY_DAYS - 1} days before it) via ${token.mode === "service_account" ? "service account" : "OAuth refresh token"}. Matched ${matched} of ${byOffer.size} offer ids to Shopify products. ${funnel.message} Operations today: ${quota.operations + operations} / ${EXPLORER_DAILY_OPERATION_LIMIT}.`,
   };
 }
 

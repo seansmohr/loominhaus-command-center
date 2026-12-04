@@ -5,7 +5,7 @@ import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
 import { RoasCell, Direction } from "@/components/blocks";
 import { toCsv } from "@/lib/csv";
-import { usd, usdShort } from "@/lib/format";
+import { usd, usdShort, pct, eventsText } from "@/lib/format";
 import { ArchiveButton } from "@/components/archive-button";
 import { canArchiveTag } from "@/lib/archive-copy";
 
@@ -19,6 +19,10 @@ type Window = {
   platformRoas: number | null;
   cpc: number | null;
   spendPct?: number | null;
+  atc?: number | null;
+  checkouts?: number | null;
+  atcRate?: number | null;
+  checkoutRate?: number | null;
 };
 export type AdRow = {
   id: string;
@@ -55,7 +59,7 @@ const TAG_STYLE: Record<string, string> = {
 };
 
 type WindowKey = "d30" | "d14" | "d7";
-type MetricKey = "spend" | "spct" | "cv" | "cpc" | "roas";
+type MetricKey = "spend" | "spct" | "cv" | "cpc" | "roas" | "atc" | "atcr" | "chk";
 type SortKey = "title" | "trend" | "price" | `${WindowKey}${Capitalize<MetricKey>}`;
 
 const WINDOWS: { key: WindowKey; label: string }[] = [
@@ -70,13 +74,16 @@ const METRICS: { key: MetricKey; label: string }[] = [
   { key: "cv", label: "Net" },
   { key: "cpc", label: "CPC" },
   { key: "roas", label: "ROAS" },
+  { key: "atc", label: "ATC" },
+  { key: "atcr", label: "ATC %" },
+  { key: "chk", label: "Chk %" },
 ];
 
 function sortKeyFor(window: WindowKey, metric: MetricKey): SortKey {
   return `${window}${metric[0].toUpperCase()}${metric.slice(1)}` as SortKey;
 }
 
-export function AdsTable({ rows, tags, previewArchive }: { rows: AdRow[]; tags: string[]; previewArchive?: boolean }) {
+export function AdsTable({ rows, tags, previewArchive, funnelProductLevel }: { rows: AdRow[]; tags: string[]; previewArchive?: boolean; funnelProductLevel?: boolean | null }) {
   const [search, setSearch] = useState("");
   const [minRoas, setMinRoas] = useState("");
   const [maxRoas, setMaxRoas] = useState("");
@@ -117,6 +124,10 @@ export function AdsTable({ rows, tags, previewArchive }: { rows: AdRow[]; tags: 
       if (metric === "spct") return window.spendPct ?? -1;
       if (metric === "cv") return window.netRevenue;
       if (metric === "cpc") return window.cpc ?? -1;
+      if (metric === "roas") return window.roas ?? -1;
+      if (metric === "atc") return window.atc ?? -1;
+      if (metric === "atcr") return window.atcRate ?? -1;
+      if (metric === "chk") return window.checkoutRate ?? -1;
       return window.roas ?? -1;
     };
     return list.sort((a, b) => {
@@ -160,6 +171,9 @@ export function AdsTable({ rows, tags, previewArchive }: { rows: AdRow[]; tags: 
         cv_30d: row.d30.conversionValue,
         cpc_30d: row.d30.cpc ?? "",
         roas_30d: row.d30.roas ?? "",
+        atc_30d: row.d30.atc ?? "",
+        atc_rate_30d: row.d30.atcRate ?? "",
+        checkout_rate_30d: row.d30.checkoutRate ?? "",
         clicks_30d: row.d30.clicks ?? "",
         impr_30d: row.d30.impressions,
         spend_14d: row.d14.spend,
@@ -167,6 +181,9 @@ export function AdsTable({ rows, tags, previewArchive }: { rows: AdRow[]; tags: 
         cv_14d: row.d14.conversionValue,
         cpc_14d: row.d14.cpc ?? "",
         roas_14d: row.d14.roas ?? "",
+        atc_14d: row.d14.atc ?? "",
+        atc_rate_14d: row.d14.atcRate ?? "",
+        checkout_rate_14d: row.d14.checkoutRate ?? "",
         clicks_14d: row.d14.clicks ?? "",
         impr_14d: row.d14.impressions,
         spend_7d: row.d7.spend,
@@ -174,6 +191,9 @@ export function AdsTable({ rows, tags, previewArchive }: { rows: AdRow[]; tags: 
         cv_7d: row.d7.conversionValue,
         cpc_7d: row.d7.cpc ?? "",
         roas_7d: row.d7.roas ?? "",
+        atc_7d: row.d7.atc ?? "",
+        atc_rate_7d: row.d7.atcRate ?? "",
+        checkout_rate_7d: row.d7.checkoutRate ?? "",
         clicks_7d: row.d7.clicks ?? "",
         impr_7d: row.d7.impressions,
         direction: row.direction,
@@ -233,21 +253,24 @@ export function AdsTable({ rows, tags, previewArchive }: { rows: AdRow[]; tags: 
         ))}
       </div>
       <p className="mb-2 text-xs text-muted-foreground">
-        {filtered.length} products. Tags use lifetime spend and sales (ACTIVE products): REMOVE = 35%+ of price in spend with no sale, or ROAS under 2 after a sale; ZOMBIE = advertised 60+ days, under $10, no sale; IMPROVE = 25-35% of price in spend with no sale. Price is the lowest-priced variant (range below it when variants differ). Each window shows spend, spend as a % of that price, net, CPC, and ROAS. Hover a figure for impressions and Google CV. Trend compares 7-day ROAS with 30-day ROAS.
+        {filtered.length} products. Tags use lifetime spend and sales (ACTIVE products): REMOVE = 35%+ of price in spend with no sale, or ROAS under 2 after a sale; ZOMBIE = advertised 60+ days, under $10, no sale; IMPROVE = 25-35% of price in spend with no sale. Price is the lowest-priced variant (range below it when variants differ). Each window shows spend, spend as a % of that price, net, CPC, ROAS, WeTracked add-to-cart (count and rate vs clicks), and checkout rate. These are ad-attributed events, not all store traffic.{funnelProductLevel === false ? " Per-product conversion actions are not available from Google Ads, so product ATC columns show a dash; account totals are on Overview and Ad Performance." : ""} Hover a figure for impressions and Google CV. Trend compares 7-day ROAS with 30-day ROAS.
       </p>
       <div className="max-h-[70vh] overflow-auto rounded-xl ring-1 ring-border">
-        <table className="w-full min-w-[1700px] table-fixed border-collapse text-xs">
+        <table className="w-full min-w-[2200px] table-fixed border-collapse text-xs">
           <colgroup>
             <col className="w-[14%]" />
             <col className="w-[16%]" />
             <col className="w-[5%]" />
             {WINDOWS.map((window) => (
               <Fragment key={window.key}>
-                <col className="w-[4.5%]" />
-                <col className="w-[4%]" />
-                <col className="w-[4.5%]" />
-                <col className="w-[4%]" />
-                <col className="w-[4.5%]" />
+                <col className="w-[3.2%]" />
+                <col className="w-[2.8%]" />
+                <col className="w-[3.2%]" />
+                <col className="w-[2.8%]" />
+                <col className="w-[3%]" />
+                <col className="w-[2.6%]" />
+                <col className="w-[2.6%]" />
+                <col className="w-[2.6%]" />
               </Fragment>
             ))}
             <col className="w-[3.5%]" />
@@ -340,7 +363,7 @@ export function AdsTable({ rows, tags, previewArchive }: { rows: AdRow[]; tags: 
                     ) : null}
                   </td>
                   {WINDOWS.map((window) => (
-                    <WindowCells key={window.key} window={row[window.key]} />
+                    <WindowCells key={window.key} window={row[window.key]} funnelProductLevel={funnelProductLevel} />
                   ))}
                   <td className="border-l border-border px-1.5 text-right">
                     <Direction value={row.direction} />
@@ -381,11 +404,14 @@ function windowTip(window: Window) {
     `${window.impressions.toLocaleString("en-US")} impressions`,
   ];
   if (window.clicks != null) parts.push(`${window.clicks.toLocaleString("en-US")} clicks`);
+  if (window.atc != null) parts.push(`ATC ${eventsText(window.atc)}`);
+  if (window.checkouts != null) parts.push(`Checkouts ${eventsText(window.checkouts)}`);
   return parts.join(" · ");
 }
 
-function WindowCells({ window }: { window: Window }) {
+function WindowCells({ window, funnelProductLevel }: { window: Window; funnelProductLevel?: boolean | null }) {
   const tip = windowTip(window);
+  const funnel = funnelProductLevel === true;
   return (
     <>
       <td className="border-l border-border px-1 py-1 text-right font-mono tabular-nums" title={tip}>
@@ -403,13 +429,22 @@ function WindowCells({ window }: { window: Window }) {
       <td className="p-0 text-right align-middle" title={tip}>
         <RoasCell value={window.roas} />
       </td>
+      <td className="px-1 py-1 text-right font-mono tabular-nums" title={funnel ? `${tip} · WeTracked add to cart` : "Per-product add to cart is not available"}>
+        {funnel ? eventsText(window.atc ?? 0) : "—"}
+      </td>
+      <td className="px-1 py-1 text-right font-mono tabular-nums" title={funnel ? "Add to cart / clicks" : "Per-product add to cart is not available"}>
+        {funnel && window.atcRate != null ? pct(window.atcRate * 100) : "—"}
+      </td>
+      <td className="px-1 py-1 text-right font-mono tabular-nums" title={funnel ? "Begin checkout / clicks" : "Per-product checkout is not available"}>
+        {funnel && window.checkoutRate != null ? pct(window.checkoutRate * 100) : "—"}
+      </td>
     </>
   );
 }
 
 
 function emptyWindow(): Window {
-  return { spend: 0, conversionValue: 0, netRevenue: 0, impressions: 0, clicks: 0, roas: null, platformRoas: null, cpc: null, spendPct: null };
+  return { spend: 0, conversionValue: 0, netRevenue: 0, impressions: 0, clicks: 0, roas: null, platformRoas: null, cpc: null, spendPct: null, atc: 0, checkouts: 0, atcRate: null, checkoutRate: null };
 }
 
 /** Owner-only preview row so the Archive button and confirm dialog can be checked when no live REMOVE/ZOMBIE products exist. Not a real product. */

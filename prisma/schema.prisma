@@ -78,6 +78,9 @@ model ProductAdMetric {
   clicks          Int
   impressions     Int
   refunds         Decimal  @db.Decimal(12, 2) @default(0)
+  atc             Decimal  @db.Decimal(12, 4) @default(0)
+  checkouts       Decimal  @db.Decimal(12, 4) @default(0)
+  purchases       Decimal  @db.Decimal(12, 4) @default(0)
   capturedAt      DateTime @default(now())
   product         Product  @relation(fields: [productId], references: [id], onDelete: Cascade)
 
@@ -99,6 +102,10 @@ model DailyStat {
   platformConversionValue Decimal  @db.Decimal(12, 2) @default(0)
   clicks                  Int      @default(0)
   impressions             Int      @default(0)
+  atc                     Decimal  @db.Decimal(12, 4) @default(0)
+  checkouts               Decimal  @db.Decimal(12, 4) @default(0)
+  purchases               Decimal  @db.Decimal(12, 4) @default(0)
+  pageviews               Decimal  @db.Decimal(12, 4) @default(0)
   store                   Store    @relation(fields: [storeId], references: [id], onDelete: Cascade)
 
   @@unique([storeId, date])
