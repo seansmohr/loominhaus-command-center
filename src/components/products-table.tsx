@@ -2,23 +2,22 @@
 
 import { useMemo, useState } from "react";
 import { usd } from "@/lib/format";
-import { COMPARE_AT_RULE_LABELS, type CompareAtRow } from "@/lib/product-tags";
+import { COMPARE_AT_RULE_LABELS, openCompareAtRows, type CompareAtRow } from "@/lib/product-tags";
 
-type Filter = "all" | "sale_30" | "clicks_30" | "sales_50" | "set" | "todo";
+type Filter = "all" | "sale_30" | "clicks_30" | "sales_50";
 
 const CHIPS: { key: Filter; label: string }[] = [
   { key: "all", label: "All" },
   { key: "sale_30", label: "30% via sale" },
   { key: "clicks_30", label: "30% via clicks" },
   { key: "sales_50", label: "50%" },
-  { key: "set", label: "Already set" },
-  { key: "todo", label: "Not set yet" },
 ];
 
 export function ProductsTable({ rows }: { rows: CompareAtRow[] }) {
+  const list = useMemo(() => openCompareAtRows(rows), [rows]);
   const [filter, setFilter] = useState<Filter>("all");
-  const count = (key: Filter) => rows.filter((r) => matches(r, key)).length;
-  const shown = useMemo(() => rows.filter((r) => matches(r, filter)), [rows, filter]);
+  const count = (key: Filter) => list.filter((r) => matches(r, key)).length;
+  const shown = useMemo(() => list.filter((r) => matches(r, filter)), [list, filter]);
   return (
     <div>
       <div className="mb-3 flex flex-wrap gap-2" role="group" aria-label="Filter by rule">
@@ -38,8 +37,8 @@ export function ProductsTable({ rows }: { rows: CompareAtRow[] }) {
         <table className="w-full text-sm">
           <thead className="text-xs text-muted-foreground">
             <tr>
-              {["Product", "Price", "Current compare-at", "Recommended", "Rule", "Sales", "Clicks", "Status"].map((h, i) => (
-                <th key={h} className={`px-2 py-2 ${i === 0 || i >= 4 && i !== 5 && i !== 6 ? "text-left" : "text-right"}`}>{h}</th>
+              {["Product", "Price", "Current compare-at", "Recommended", "Rule", "Sales", "Clicks"].map((h, i) => (
+                <th key={h} className={`px-2 py-2 ${i === 0 || i === 4 ? "text-left" : "text-right"}`}>{h}</th>
               ))}
             </tr>
           </thead>
@@ -59,17 +58,14 @@ export function ProductsTable({ rows }: { rows: CompareAtRow[] }) {
                 <td className="px-2 py-1.5 text-xs" title={r.reason}>{COMPARE_AT_RULE_LABELS[r.rule]}</td>
                 <td className="px-2 py-1.5 text-right font-mono tabular-nums">{r.sales}</td>
                 <td className="px-2 py-1.5 text-right font-mono tabular-nums">{r.clicks}</td>
-                <td className="px-2 py-1.5 text-xs">
-                  {r.alreadySet ? (
-                    <span className="rounded bg-emerald-100 px-1.5 py-0.5 text-emerald-800">Already set</span>
-                  ) : (
-                    <span className="rounded bg-amber-100 px-1.5 py-0.5 text-amber-800">Recommend</span>
-                  )}
-                </td>
               </tr>
             ))}
             {shown.length === 0 ? (
-              <tr><td colSpan={8} className="px-2 py-4 text-sm text-muted-foreground">No products match this filter.</td></tr>
+              <tr>
+                <td colSpan={7} className="px-2 py-4 text-sm text-muted-foreground">
+                  No products need a compare-at change today.
+                </td>
+              </tr>
             ) : null}
           </tbody>
         </table>
@@ -80,7 +76,5 @@ export function ProductsTable({ rows }: { rows: CompareAtRow[] }) {
 
 function matches(r: CompareAtRow, key: Filter): boolean {
   if (key === "all") return true;
-  if (key === "set") return r.alreadySet;
-  if (key === "todo") return !r.alreadySet;
   return r.rule === key;
 }

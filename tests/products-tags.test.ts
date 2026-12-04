@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { adTagFor, compareAtRecommendation, type TagInput } from "@/lib/product-tags";
+import { adTagFor, compareAtRecommendation, openCompareAtRows, type TagInput } from "@/lib/product-tags";
 import { snapshotDue, type ProductsSnapshot } from "@/lib/product-snapshot";
 import { lifetimeSalesByProduct } from "@/lib/product-rules-run";
 import { DEFAULT_RULES } from "@/lib/rule-settings";
@@ -89,5 +89,19 @@ describe("lifetime sales exclude test and voided orders", () => {
       { lines: [{ ...line, refunded: 50 }] },
     ]);
     expect(map.get("a")?.sales).toBe(1);
+  });
+});
+
+
+describe("Products tab hides already-set compare-ats", () => {
+  it("keeps only rows that still need a compare-at added or raised", () => {
+    const rows = [
+      rec({ clicks: 8, variants: [{ price: 100, compareAtPrice: 120 }] })!,
+      rec({ clicks: 8, variants: [{ price: 100, compareAtPrice: 200 }] })!,
+      rec({ sales: 5, variants: [{ price: 70, compareAtPrice: null }] })!,
+    ];
+    const open = openCompareAtRows(rows);
+    expect(open).toHaveLength(2);
+    expect(open.every((row) => !row.alreadySet)).toBe(true);
   });
 });

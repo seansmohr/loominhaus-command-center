@@ -104,6 +104,12 @@ export type CompareAtRow = {
   alreadySet: boolean;
 };
 
+/** Products whose current compare-at is missing or still below the recommendation. */
+export function openCompareAtRows(rows: CompareAtRow[]): CompareAtRow[] {
+  return rows.filter((row) => !row.alreadySet);
+}
+
+
 /**
  * Compare-at recommendation. Highest tier wins: 5+ sales is 50%, else 1+ sale is 30%, else 8+ clicks is 30%.
  * Display discount 30% means compare_at = price / 0.70, 50% means price / 0.50, rounded up to .99.
