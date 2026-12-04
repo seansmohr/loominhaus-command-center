@@ -21,6 +21,18 @@ const product = (
 });
 
 describe("collection sort helpers", () => {
+  it("reads discounts when Shopify returns variants as a connection", () => {
+    const wrapped = {
+      id: "dani",
+      title: "Dani Double Tube Sconce",
+      handle: "dani",
+      status: "ACTIVE",
+      variants: { nodes: [{ price: "346.99", compareAtPrice: "532.99" }] },
+    } as unknown as SortProduct;
+    expect(discountPct(wrapped)).toBeCloseTo(34.9, 1);
+    expect(isDiscountedActive(wrapped)).toBe(true);
+  });
+
   it("treats a product as discounted only when an active variant compare-at is above price", () => {
     expect(discountPct(product("Dani", { price: "346.99", compare: "532.99" }))).toBeCloseTo(34.9, 1);
     expect(isDiscountedActive(product("Dani", { price: "346.99", compare: "532.99" }))).toBe(true);

@@ -112,9 +112,14 @@ export function isOriginalFive(title: string): boolean {
 }
 
 /** Highest compare-at discount across variants, or null if none are discounted. */
+function variantList(product: SortProduct | { variants: SortProduct["variants"] | { nodes?: SortProduct["variants"] } }): SortProduct["variants"] {
+  const raw = product.variants as SortProduct["variants"] | { nodes?: SortProduct["variants"] };
+  return Array.isArray(raw) ? raw : (raw?.nodes ?? []);
+}
+
 export function discountPct(product: SortProduct): number | null {
   let best: number | null = null;
-  for (const variant of product.variants) {
+  for (const variant of variantList(product)) {
     const price = Number(variant.price ?? 0);
     const compare = variant.compareAtPrice == null ? null : Number(variant.compareAtPrice);
     if (compare == null || !(compare > price) || !(price > 0)) continue;
@@ -217,6 +222,11 @@ type CollectionsPage = {
   };
 };
 
+function normalizeProduct(product: { id: string; title: string; handle: string; status: string; variants: SortProduct["variants"] | { nodes: SortProduct["variants"] } }): SortProduct {
+  const variants = Array.isArray(product.variants) ? product.variants : (product.variants?.nodes ?? []);
+  return { id: product.id, title: product.title, handle: product.handle, status: product.status, variants };
+}
+
 async function loadCollections() {
   const collections: CollectionsPage["collections"]["nodes"] = [];
   let after: string | null = null;
@@ -227,7 +237,7 @@ async function loadCollections() {
       after,
     });
     for (const collection of data.collections.nodes) {
-      let products = [...collection.products.nodes];
+      let products = collection.products.nodes.map(normalizeProduct);
       let productAfter = collection.products.pageInfo.hasNextPage ? collection.products.pageInfo.endCursor : null;
       while (productAfter) {
         const page = await shopifyAdminGraphql<{
@@ -235,7 +245,7 @@ async function loadCollections() {
         }>(PRODUCTS_QUERY, { id: collection.id, first: 100, after: productAfter });
         const conn = page.collection?.products;
         if (!conn) break;
-        products = products.concat(conn.nodes);
+        products = products.concat(conn.nodes.map(normalizeProduct));
         productAfter = conn.pageInfo.hasNextPage ? conn.pageInfo.endCursor : null;
       }
       collections.push({ ...collection, products: { ...collection.products, nodes: products } });
