@@ -350,8 +350,49 @@ export async function runCollectionSort(trigger: CollectionSortTrigger): Promise
     collections: rows,
     changedCount: rows.filter((row) => row.changed).length,
   };
+  console.info("Collection sort", {
+    trigger: result.trigger,
+    ok: result.ok,
+    changed: result.changedCount,
+    collections: result.collections.map((row) => ({
+      title: row.title,
+      oldSortOrder: row.oldSortOrder,
+      discounted: row.discountedCount,
+      moves: row.moves,
+      changed: row.changed,
+      error: row.error ?? null,
+    })),
+  });
   await logChange(result).catch((error) => console.error("Collection sort log failed", error));
   return result;
+}
+
+function startOfTodayPt(now = new Date()): Date {
+  const parts = new Intl.DateTimeFormat("en-US", {
+    timeZone: "America/Los_Angeles",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+    hourCycle: "h23",
+  }).formatToParts(now);
+  const pick = (type: string) => Number(parts.find((part) => part.type === type)?.value);
+  const elapsed =
+    ((pick("hour") * 60 + pick("minute")) * 60 + pick("second")) * 1000 + now.getMilliseconds();
+  return new Date(now.getTime() - elapsed);
+}
+
+/** Run once if no collection_sort log exists for today's PT date (covers deploys and missed crons). */
+export async function maybeRunCollectionSort() {
+  const store = await prisma.store.findFirst();
+  if (!store) return null;
+  const existing = await prisma.changeLog.findFirst({
+    where: { storeId: store.id, source: "collection_sort", occurredAt: { gte: startOfTodayPt() } },
+  });
+  if (existing) return null;
+  return runCollectionSort("manual");
 }
 
 const globalForSort = globalThis as unknown as {

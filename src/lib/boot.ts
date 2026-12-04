@@ -3,6 +3,7 @@ import { isDemoMode } from "@/lib/env";
 import { seedDemo } from "@/lib/seed";
 import { runSync } from "@/lib/sync";
 import { maybeRunDailySnapshot } from "@/lib/product-snapshot";
+import { maybeRunCollectionSort } from "@/lib/collection-sort";
 
 const globalForBoot = globalThis as unknown as { loominBooted?: boolean; loominTimer?: NodeJS.Timeout; loominSnapshotTimer?: NodeJS.Timeout; loominSnapshotBusy?: boolean };
 
@@ -31,4 +32,5 @@ export async function boot() {
   };
   globalForBoot.loominSnapshotTimer = setInterval(tickSnapshot, 5 * 60 * 1000);
   globalForBoot.loominSnapshotTimer.unref?.();
+  maybeRunCollectionSort().catch((error) => console.error("Startup collection sort failed", error));
 }
