@@ -1,7 +1,7 @@
 import { DemoBanner, PageIntro } from "@/components/blocks";
 import { SettingsForm } from "@/components/actions";
 import { getTracking, getSettings } from "@/lib/queries";
-import { shortDate } from "@/lib/format";
+import { dateTime, shortDate } from "@/lib/format";
 
 export const dynamic = "force-dynamic";
 
@@ -68,6 +68,22 @@ export default async function TrackingPage() {
       <PageIntro title="Tracking & Issues" lede="The supply chain in one view. Stuck, expired, and failed-attempt thresholds are the tracking block in settings." />
       <DemoBanner visibility={data.visibility} />
       <CsRundownPanel cs={data.cs} />
+      <section className="mb-4 rounded-xl bg-card p-4 ring-1 ring-foreground/10">
+        <h2 className="text-sm font-medium">Archive log · {data.archives.length}</h2>
+        <p className="mt-1 text-xs text-muted-foreground">Products archived from the Ads page (REMOVE or ZOMBIE). Each row is the product, tag, reason and time. Nothing in this list is written twice from the dashboard.</p>
+        <ul className="mt-3 space-y-2 text-sm">
+          {data.archives.map((row) => (
+            <li key={row.id} className="rounded-lg bg-background/60 px-3 py-2 ring-1 ring-border/60">
+              <div className="flex flex-wrap items-baseline justify-between gap-2">
+                <p className="font-medium">{row.title}</p>
+                <span className="text-xs text-muted-foreground">{dateTime(row.occurredAt)} PT</span>
+              </div>
+              <p className="mt-1 text-muted-foreground">{row.description}</p>
+            </li>
+          ))}
+          {data.archives.length === 0 ? <li className="text-muted-foreground">No archives recorded yet.</li> : null}
+        </ul>
+      </section>
       <div className="grid gap-4 xl:grid-cols-[1fr_280px]">
         <div className="grid gap-3 md:grid-cols-2">
           {BUCKETS.map(([key, label]) => {

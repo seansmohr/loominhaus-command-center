@@ -565,7 +565,22 @@ export async function getTracking() {
     }),
   );
   const cs = await getCsRundownFeed(data.stores[0]?.id);
-  return { visibility: data.visibility, settings: data.settings.tracking, orders, cs };
+  const archives = data.stores
+    .flatMap((store) =>
+      store.changes
+        .filter((change) => change.source === "ads_archive" || change.title.startsWith("Archived "))
+        .map((change) => ({
+          id: change.id,
+          storeName: store.name,
+          source: change.source,
+          title: change.title,
+          description: change.description,
+          occurredAt: change.occurredAt.toISOString(),
+        })),
+    )
+    .sort((a, b) => b.occurredAt.localeCompare(a.occurredAt))
+    .slice(0, 50);
+  return { visibility: data.visibility, settings: data.settings.tracking, orders, cs, archives };
 }
 
 export async function getCogs() {

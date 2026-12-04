@@ -157,6 +157,27 @@ export class LiveShopifyClient implements ShopifyWriteClient {
   }
 }
 
+
+export async function listShopifyAccessScopes(fetchImpl: typeof fetch = fetch): Promise<string[]> {
+  const config = shopifyConfigFromEnv();
+  const token = await getShopifyAccessToken({ config, cache: prismaTokenCache(), fetchImpl });
+  const shop = normalizeShopDomain(config.shopDomain as string);
+  const response = await fetchImpl(`https://${shop}/admin/oauth/access_scopes.json`, {
+    headers: { "X-Shopify-Access-Token": token.accessToken, Accept: "application/json" },
+  });
+  const json = (await response.json().catch(() => ({}))) as {
+    access_scopes?: { handle?: string }[];
+    errors?: { message: string }[];
+  };
+  if (!response.ok) {
+    throw new IntegrationError(
+      json.errors?.map((error) => error.message).join("; ") || `Shopify access scopes request failed (${response.status})`,
+      "upstream",
+    );
+  }
+  return (json.access_scopes ?? []).map((row) => row.handle ?? "").filter(Boolean);
+}
+
 export function getShopifyClient(): ShopifyWriteClient {
   if (isDemoMode() || process.env.SHOPIFY_MOCK === "true") return new MockShopifyClient();
   const config = shopifyConfigFromEnv();

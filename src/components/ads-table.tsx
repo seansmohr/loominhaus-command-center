@@ -6,6 +6,8 @@ import { Button } from "@/components/ui/button";
 import { RoasCell, Direction } from "@/components/blocks";
 import { toCsv } from "@/lib/csv";
 import { usd, usdShort } from "@/lib/format";
+import { ArchiveButton } from "@/components/archive-button";
+import { canArchiveTag } from "@/lib/archive-copy";
 
 type Window = {
   spend: number;
@@ -74,7 +76,7 @@ function sortKeyFor(window: WindowKey, metric: MetricKey): SortKey {
   return `${window}${metric[0].toUpperCase()}${metric.slice(1)}` as SortKey;
 }
 
-export function AdsTable({ rows, tags }: { rows: AdRow[]; tags: string[] }) {
+export function AdsTable({ rows, tags, previewArchive }: { rows: AdRow[]; tags: string[]; previewArchive?: boolean }) {
   const [search, setSearch] = useState("");
   const [minRoas, setMinRoas] = useState("");
   const [maxRoas, setMaxRoas] = useState("");
@@ -86,10 +88,11 @@ export function AdsTable({ rows, tags }: { rows: AdRow[]; tags: string[] }) {
   const [sort, setSort] = useState<SortKey>("d30Spend");
   const [dir, setDir] = useState<"asc" | "desc">("desc");
   const [open, setOpen] = useState<string | null>(null);
+  const source = previewArchive ? [previewArchiveRow(), ...rows] : rows;
 
   const filtered = useMemo(() => {
     const query = search.trim().toLowerCase();
-    const list = rows.filter((row) => {
+    const list = source.filter((row) => {
       const hay = `${row.title} ${row.variants.map((variant) => variant.sku).join(" ")} ${row.tags.join(" ")}`.toLowerCase();
       if (query && !hay.includes(query)) return false;
       const roas = row.d7.roas;
@@ -122,7 +125,7 @@ export function AdsTable({ rows, tags }: { rows: AdRow[]; tags: string[] }) {
       const cmp = typeof left === "string" ? left.localeCompare(String(right)) : Number(left) - Number(right);
       return dir === "asc" ? cmp : -cmp;
     });
-  }, [rows, search, minRoas, maxRoas, minDays, minCost, status, tag, adTag, sort, dir]);
+  }, [source, search, minRoas, maxRoas, minDays, minCost, status, tag, adTag, sort, dir]);
 
   function toggle(key: SortKey) {
     if (sort === key) setDir(dir === "asc" ? "desc" : "asc");
@@ -225,7 +228,7 @@ export function AdsTable({ rows, tags }: { rows: AdRow[]; tags: string[] }) {
             onClick={() => setAdTag(key)}
             className={`rounded-full px-3 py-1 text-xs ring-1 ${adTag === key ? "bg-primary text-primary-foreground ring-primary" : "bg-card text-foreground ring-foreground/20 hover:bg-muted"}`}
           >
-            {key === "ALL" ? "All" : key === "NONE" ? "Untagged" : key} · {key === "ALL" ? rows.length : key === "NONE" ? rows.filter((r) => !r.adTag).length : rows.filter((r) => r.adTag === key).length}
+            {key === "ALL" ? "All" : key === "NONE" ? "Untagged" : key} · {key === "ALL" ? source.length : key === "NONE" ? source.filter((r) => !r.adTag).length : source.filter((r) => r.adTag === key).length}
           </button>
         ))}
       </div>
@@ -236,7 +239,7 @@ export function AdsTable({ rows, tags }: { rows: AdRow[]; tags: string[] }) {
         <table className="w-full min-w-[1700px] table-fixed border-collapse text-xs">
           <colgroup>
             <col className="w-[14%]" />
-            <col className="w-[13%]" />
+            <col className="w-[16%]" />
             <col className="w-[5%]" />
             {WINDOWS.map((window) => (
               <Fragment key={window.key}>
@@ -322,6 +325,9 @@ export function AdsTable({ rows, tags }: { rows: AdRow[]; tags: string[] }) {
                           {row.adTag}{row.adTag === "IMPROVE" ? "" : " (archive)"}
                         </span>
                         <span className="mt-0.5 block text-[10px] leading-tight text-muted-foreground">{row.adTagReason}</span>
+                        {canArchiveTag(row.adTag) && row.adTagReason && row.status === "ACTIVE" ? (
+                          <ArchiveButton productId={row.id} title={row.title} tag={row.adTag} reason={row.adTagReason} />
+                        ) : null}
                       </>
                     ) : (
                       <span className="text-muted-foreground">—</span>
@@ -399,4 +405,39 @@ function WindowCells({ window }: { window: Window }) {
       </td>
     </>
   );
+}
+
+
+function emptyWindow(): Window {
+  return { spend: 0, conversionValue: 0, netRevenue: 0, impressions: 0, clicks: 0, roas: null, platformRoas: null, cpc: null, spendPct: null };
+}
+
+/** Owner-only preview row so the Archive button and confirm dialog can be checked when no live REMOVE/ZOMBIE products exist. Not a real product. */
+function previewArchiveRow(): AdRow {
+  return {
+    id: "preview-archive-fixture",
+    title: "Preview fixture (not a live product)",
+    status: "ACTIVE",
+    productType: "Preview",
+    tags: [],
+    adDays: 5,
+    variantCount: 1,
+    variants: [{ sku: "PREVIEW", title: "Default", price: 99.99, landedCost: null }],
+    cost: null,
+    sellingPrice: 99.99,
+    priceMax: 99.99,
+    refunds: 0,
+    clicks: 0,
+    ctr: null,
+    cpc: null,
+    d7: emptyWindow(),
+    d14: emptyWindow(),
+    d30: emptyWindow(),
+    direction: "unknown",
+    adTag: "REMOVE",
+    adTagReason: "$40.00 spend = 40% of $99.99, 0 sales",
+    adTagAction: "Archive",
+    lifeSpend: 40,
+    lifeSales: 0,
+  };
 }
