@@ -39,7 +39,8 @@ describe("collection sort helpers", () => {
     expect(isDiscountedActive(product("Dani", { price: "346.99", compare: "346.99" }))).toBe(false);
     expect(isDiscountedActive(product("Dani", { price: "346.99", compare: null }))).toBe(false);
     expect(isDiscountedActive(product("Gloria", { status: "ARCHIVED", price: "59.99", compare: "119.99" }))).toBe(false);
-    expect(isDiscountedActive(product("Ambra", { price: "80.00", compare: "120.00" }))).toBe(false);
+    expect(isDiscountedActive(product("Ambra", { price: "80.00", compare: "120.00" }))).toBe(true);
+    expect(isDiscountedActive(product("Ambra", { price: "80.00", compare: null }))).toBe(false);
   });
 
   it("recognizes the original-five first names, not archived Nalu", () => {
@@ -51,7 +52,7 @@ describe("collection sort helpers", () => {
     expect(isOriginalFive("Dani Double Tube Sconce for Vanities with Alabaster")).toBe(false);
   });
 
-  it("puts discounted products first by % off, then the rest, original-five last", () => {
+  it("puts discounted products first by % off, then the rest, non-discounted original-four last", () => {
     const current = [
       product("Simone"),
       product("Odette", { price: "177.99", compare: "272.99" }),
@@ -63,6 +64,28 @@ describe("collection sort helpers", () => {
     ];
     const planned = plannedOrder(current).map((row) => row.title);
     expect(planned).toEqual(["Dani", "Odette", "Amelie", "Simone", "Elara", "Sora", "Gloria"]);
+  });
+
+  it("puts discounted original-four products with the other discounted items, not at the end", () => {
+    const current = [
+      product("Simone"),
+      product("Kova", { price: "77.99", compare: "111.99" }),
+      product("Odette", { price: "177.99", compare: "272.99" }),
+      product("Elara"),
+      product("Dani", { price: "346.99", compare: "532.99" }),
+      product("Ambra", { price: "89.99", compare: "128.99" }),
+      product("Sora"),
+    ];
+    // Dani ~34.9%, Odette ~34.8%, Kova ~30.4%, Ambra ~30.2%, then Simone, then Elara and Sora
+    expect(plannedOrder(current).map((row) => row.title)).toEqual([
+      "Dani",
+      "Odette",
+      "Kova",
+      "Ambra",
+      "Simone",
+      "Elara",
+      "Sora",
+    ]);
   });
 
   it("keeps existing order when discount percentages tie", () => {

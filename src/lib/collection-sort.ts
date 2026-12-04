@@ -130,14 +130,15 @@ export function discountPct(product: SortProduct): number | null {
 }
 
 export function isDiscountedActive(product: SortProduct): boolean {
-  return product.status.toUpperCase() === "ACTIVE" && !isOriginalFive(product.title) && discountPct(product) != null;
+  return product.status.toUpperCase() === "ACTIVE" && discountPct(product) != null;
 }
 
 /**
- * Discounted active products first (highest % off, then existing order),
- * then other active products in their current order,
- * then the original-five at the end,
- * then draft/archived in their current order.
+ * All discounted active products first (highest % off, then existing order),
+ * including discounted original-four products.
+ * Then other active products in their current order, with any remaining
+ * (non-discounted) original-four at the end of that group.
+ * Draft/archived stay last, in their current order.
  */
 export function plannedOrder(products: SortProduct[]): SortProduct[] {
   const discounted: { product: SortProduct; index: number; pct: number }[] = [];
@@ -149,12 +150,12 @@ export function plannedOrder(products: SortProduct[]): SortProduct[] {
       leftover.push({ product, index });
       return;
     }
-    if (isOriginalFive(product.title)) {
-      original.push({ product, index });
+    const pct = discountPct(product);
+    if (pct != null) {
+      discounted.push({ product, index, pct });
       return;
     }
-    const pct = discountPct(product);
-    if (pct != null) discounted.push({ product, index, pct });
+    if (isOriginalFive(product.title)) original.push({ product, index });
     else rest.push({ product, index });
   });
   discounted.sort((a, b) => b.pct - a.pct || a.index - b.index);
