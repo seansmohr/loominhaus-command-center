@@ -38,6 +38,18 @@ export type AdRow = {
   d14: Window;
   d30: Window;
   direction: "up" | "down" | "flat" | "unknown";
+  adTag?: "REMOVE" | "IMPROVE" | "ZOMBIE" | null;
+  adTagReason?: string | null;
+  adTagAction?: string | null;
+  lifeSpend?: number;
+  lifeSales?: number;
+};
+
+type TagFilter = "ALL" | "REMOVE" | "IMPROVE" | "ZOMBIE" | "NONE";
+const TAG_STYLE: Record<string, string> = {
+  REMOVE: "bg-red-100 text-red-800",
+  IMPROVE: "bg-amber-100 text-amber-800",
+  ZOMBIE: "bg-zinc-200 text-zinc-800",
 };
 
 type WindowKey = "d30" | "d14" | "d7";
@@ -70,6 +82,7 @@ export function AdsTable({ rows, tags }: { rows: AdRow[]; tags: string[] }) {
   const [minCost, setMinCost] = useState("");
   const [status, setStatus] = useState("ALL");
   const [tag, setTag] = useState("ALL");
+  const [adTag, setAdTag] = useState<TagFilter>("ALL");
   const [sort, setSort] = useState<SortKey>("d30Spend");
   const [dir, setDir] = useState<"asc" | "desc">("desc");
   const [open, setOpen] = useState<string | null>(null);
@@ -86,6 +99,8 @@ export function AdsTable({ rows, tags }: { rows: AdRow[]; tags: string[] }) {
       if (minCost && row.d30.spend < Number(minCost)) return false;
       if (status !== "ALL" && row.status !== status) return false;
       if (tag !== "ALL" && !row.tags.includes(tag)) return false;
+      if (adTag === "NONE" && row.adTag) return false;
+      if (adTag !== "ALL" && adTag !== "NONE" && row.adTag !== adTag) return false;
       return true;
     });
     const value = (row: AdRow): string | number => {
@@ -107,7 +122,7 @@ export function AdsTable({ rows, tags }: { rows: AdRow[]; tags: string[] }) {
       const cmp = typeof left === "string" ? left.localeCompare(String(right)) : Number(left) - Number(right);
       return dir === "asc" ? cmp : -cmp;
     });
-  }, [rows, search, minRoas, maxRoas, minDays, minCost, status, tag, sort, dir]);
+  }, [rows, search, minRoas, maxRoas, minDays, minCost, status, tag, adTag, sort, dir]);
 
   function toggle(key: SortKey) {
     if (sort === key) setDir(dir === "asc" ? "desc" : "asc");
@@ -129,6 +144,8 @@ export function AdsTable({ rows, tags }: { rows: AdRow[]; tags: string[] }) {
         status: row.status,
         variants: row.variantCount,
         cost: row.cost ?? "",
+        tag: row.adTag ?? "",
+        tag_reason: row.adTagReason ?? "",
         selling_price: row.sellingPrice ?? "",
         price_max: row.priceMax ?? "",
         refunds: row.refunds,
@@ -198,24 +215,39 @@ export function AdsTable({ rows, tags }: { rows: AdRow[]; tags: string[] }) {
           Export CSV
         </Button>
       </div>
+      <div className="mb-3 flex flex-wrap items-center gap-2" role="group" aria-label="Filter by tag">
+        <span className="text-xs text-muted-foreground">Tag</span>
+        {(["ALL", "REMOVE", "IMPROVE", "ZOMBIE", "NONE"] as TagFilter[]).map((key) => (
+          <button
+            key={key}
+            type="button"
+            aria-pressed={adTag === key}
+            onClick={() => setAdTag(key)}
+            className={`rounded-full px-3 py-1 text-xs ring-1 ${adTag === key ? "bg-primary text-primary-foreground ring-primary" : "bg-card text-foreground ring-foreground/20 hover:bg-muted"}`}
+          >
+            {key === "ALL" ? "All" : key === "NONE" ? "Untagged" : key} · {key === "ALL" ? rows.length : key === "NONE" ? rows.filter((r) => !r.adTag).length : rows.filter((r) => r.adTag === key).length}
+          </button>
+        ))}
+      </div>
       <p className="mb-2 text-xs text-muted-foreground">
-        {filtered.length} products. Price is the lowest-priced variant (range below it when variants differ). Each window shows spend, spend as a % of that price, net, CPC, and ROAS. Hover a figure for impressions and Google CV. Trend compares 7-day ROAS with 30-day ROAS.
+        {filtered.length} products. Tags use lifetime spend and sales (ACTIVE products): REMOVE = 35%+ of price in spend with no sale, or ROAS under 2 after a sale; ZOMBIE = advertised 60+ days, under $10, no sale; IMPROVE = 25-35% of price in spend with no sale. Price is the lowest-priced variant (range below it when variants differ). Each window shows spend, spend as a % of that price, net, CPC, and ROAS. Hover a figure for impressions and Google CV. Trend compares 7-day ROAS with 30-day ROAS.
       </p>
       <div className="max-h-[70vh] overflow-auto rounded-xl ring-1 ring-border">
-        <table className="w-full table-fixed border-collapse text-xs">
+        <table className="w-full min-w-[1700px] table-fixed border-collapse text-xs">
           <colgroup>
-            <col className="w-[17%]" />
-            <col className="w-[6%]" />
+            <col className="w-[14%]" />
+            <col className="w-[13%]" />
+            <col className="w-[5%]" />
             {WINDOWS.map((window) => (
               <Fragment key={window.key}>
-                <col className="w-[5%]" />
                 <col className="w-[4.5%]" />
-                <col className="w-[5%]" />
+                <col className="w-[4%]" />
                 <col className="w-[4.5%]" />
-                <col className="w-[5%]" />
+                <col className="w-[4%]" />
+                <col className="w-[4.5%]" />
               </Fragment>
             ))}
-            <col className="w-[5%]" />
+            <col className="w-[3.5%]" />
           </colgroup>
           <thead>
             <tr>
@@ -225,6 +257,12 @@ export function AdsTable({ rows, tags }: { rows: AdRow[]; tags: string[] }) {
                 onClick={() => toggle("title")}
               >
                 Product{marker("title")}
+              </th>
+              <th
+                rowSpan={2}
+                className="sticky top-0 z-10 bg-card px-1.5 py-1.5 text-left text-[11px] font-semibold tracking-wide text-muted-foreground uppercase"
+              >
+                Tag
               </th>
               <th
                 rowSpan={2}
@@ -277,6 +315,18 @@ export function AdsTable({ rows, tags }: { rows: AdRow[]; tags: string[] }) {
                       <span className="truncate font-medium text-foreground">{row.title}</span>
                     </button>
                   </td>
+                  <td className="px-1.5 py-1 align-top" title={row.adTagAction ?? undefined}>
+                    {row.adTag ? (
+                      <>
+                        <span className={`inline-block rounded px-1.5 py-0.5 text-[10px] font-semibold ${TAG_STYLE[row.adTag]}`}>
+                          {row.adTag}{row.adTag === "IMPROVE" ? "" : " (archive)"}
+                        </span>
+                        <span className="mt-0.5 block text-[10px] leading-tight text-muted-foreground">{row.adTagReason}</span>
+                      </>
+                    ) : (
+                      <span className="text-muted-foreground">—</span>
+                    )}
+                  </td>
                   <td className="px-1.5 py-1 text-right font-mono tabular-nums" title={row.priceMax != null && row.sellingPrice != null && row.priceMax > row.sellingPrice ? `Variants ${usd(row.sellingPrice)} to ${usd(row.priceMax)}` : "Lowest-priced variant"}>
                     {row.sellingPrice == null ? "—" : usdShort(row.sellingPrice)}
                     {row.priceMax != null && row.sellingPrice != null && row.priceMax > row.sellingPrice ? (
@@ -292,7 +342,7 @@ export function AdsTable({ rows, tags }: { rows: AdRow[]; tags: string[] }) {
                 </tr>
                 {open === row.id ? (
                   <tr className="bg-muted/40">
-                    <td colSpan={2 + WINDOWS.length * METRICS.length + 1} className="px-3 py-2 text-[11px] text-muted-foreground">
+                    <td colSpan={3 + WINDOWS.length * METRICS.length + 1} className="px-3 py-2 text-[11px] text-muted-foreground">
                       <p className="mb-1">
                         {row.status} · {row.variantCount} variants · cost {row.cost == null ? "—" : usd(row.cost)} · refunds {usdShort(row.refunds)}
                         {` · 30D ${row.d30.impressions.toLocaleString("en-US")} impr, ${row.d30.clicks ?? row.clicks} clicks`}

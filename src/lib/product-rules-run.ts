@@ -27,7 +27,7 @@ export type LifetimeStats = { sales: number; units: number; netRevenue: number; 
 /** Lifetime Shopify sales per product, matched by variant SKU. A sale is an order with a paid, non-refunded line. */
 export function lifetimeSalesByProduct(
   products: { id: string; variants: { sku: string }[] }[],
-  orders: { lines: { sku: string; price: unknown; quantity: number; refunded?: unknown; cogs?: unknown }[] }[],
+  orders: { isTest?: boolean; financialStatus?: string; lines: { sku: string; price: unknown; quantity: number; refunded?: unknown; cogs?: unknown }[] }[],
 ): Map<string, LifetimeStats> {
   const skuToProduct = new Map<string, string>();
   for (const product of products) {
@@ -38,6 +38,7 @@ export function lifetimeSalesByProduct(
   }
   const map = new Map<string, LifetimeStats>();
   for (const order of orders) {
+    if (order.isTest || order.financialStatus?.toUpperCase() === "VOIDED") continue;
     const counted = new Set<string>();
     for (const line of order.lines) {
       const productId = skuToProduct.get(line.sku.trim().toLowerCase());

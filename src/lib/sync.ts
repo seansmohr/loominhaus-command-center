@@ -213,6 +213,7 @@ async function syncShopify(storeId: string): Promise<SyncNote> {
           email: string | null;
           createdAt: string;
           displayFinancialStatus: string | null;
+          test?: boolean;
           displayFulfillmentStatus: string;
           originalTotalPriceSet: { shopMoney: { amount: string } };
           currentTotalPriceSet: { shopMoney: { amount: string } };
@@ -259,7 +260,7 @@ async function syncShopify(storeId: string): Promise<SyncNote> {
         orders(first: 40, after: $cursor, sortKey: CREATED_AT, reverse: true) {
           pageInfo { hasNextPage endCursor }
           nodes {
-            id name email createdAt displayFinancialStatus displayFulfillmentStatus
+            id name email createdAt test displayFinancialStatus displayFulfillmentStatus
             originalTotalPriceSet { shopMoney { amount } }
             currentTotalPriceSet { shopMoney { amount } }
             totalRefundedSet { shopMoney { amount } }
@@ -284,6 +285,7 @@ async function syncShopify(storeId: string): Promise<SyncNote> {
           email: node.email,
           createdAt: new Date(node.createdAt),
           financialStatus: node.displayFinancialStatus ?? "UNKNOWN",
+          isTest: Boolean(node.test),
           fulfillmentStatus: node.displayFulfillmentStatus,
           total: node.originalTotalPriceSet?.shopMoney.amount ?? node.currentTotalPriceSet.shopMoney.amount,
           refunded: node.totalRefundedSet.shopMoney.amount,
@@ -297,6 +299,7 @@ async function syncShopify(storeId: string): Promise<SyncNote> {
         },
         update: {
           financialStatus: node.displayFinancialStatus ?? "UNKNOWN",
+          isTest: Boolean(node.test),
           fulfillmentStatus: node.displayFulfillmentStatus,
           total: node.originalTotalPriceSet?.shopMoney.amount ?? node.currentTotalPriceSet.shopMoney.amount,
           refunded: node.totalRefundedSet.shopMoney.amount,

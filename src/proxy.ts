@@ -7,7 +7,7 @@ const OPEN = [
   /^\/api\/auth\/login$/,
   /^\/api\/bots\/[^/]+\/reply$/,
   /^\/api\/webhooks\/shopify$/,
-  /^\/api\/cron\/sync$/,
+  /^\/api\/cron\/(sync|products)$/,
   /^\/api\/import\//,
 ];
 

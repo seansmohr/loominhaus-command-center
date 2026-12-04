@@ -28,7 +28,9 @@ import { isOpenCsStatus } from "@/lib/cs-rundown";
 import { netRevenueByProduct } from "@/lib/net-revenue";
 import { buildFulfilzOrderCogs } from "@/lib/fulfilz-import";
 import { breakEvenRoas, RULE_LABELS, sellingPriceOf, spendPctOfPrice } from "@/lib/product-rules";
-import { evaluateStore, getRuleSettings, getTitleSettings } from "@/lib/product-rules-run";
+import { evaluateStore, getRuleSettings, getTitleSettings, loadRuleInputs } from "@/lib/product-rules-run";
+import { adTagFor, type AdTag } from "@/lib/product-tags";
+import { buildProductsSnapshot, readProductsSnapshot } from "@/lib/product-snapshot";
 
 export type Visibility = "demo" | "live" | "blocked";
 
@@ -405,12 +407,44 @@ export async function getStoreDetail() {
 export async function getAds() {
   const data = await catalog();
   const tags = [...new Set(data.rows.flatMap((row) => row.tags))].sort();
+  const rules = await getRuleSettings();
+  const life = new Map<string, { spend: number; sales: number; netRevenue: number; tag: AdTag | null; reason: string | null; action: string | null }>();
+  for (const store of data.stores) {
+    const { inputs } = await loadRuleInputs(store.id);
+    for (const row of inputs) {
+      const price = sellingPriceOf(row.input.variants).min;
+      const result = adTagFor(
+        { status: row.input.status, spend: row.input.spend, sales: row.input.sales, netRevenue: row.input.netRevenue, price, adDays: row.product.adDays },
+        rules,
+      );
+      life.set(row.product.id, { spend: row.input.spend, sales: row.input.sales, netRevenue: row.input.netRevenue, tag: result.tag, reason: result.reason, action: result.action });
+    }
+  }
+  const rows = data.rows.map((row) => {
+    const l = life.get(row.id);
+    return {
+      ...row,
+      adTag: l?.tag ?? null,
+      adTagReason: l?.reason ?? null,
+      adTagAction: l?.action ?? null,
+      lifeSpend: l?.spend ?? 0,
+      lifeSales: l?.sales ?? 0,
+    };
+  });
   return {
     visibility: data.visibility,
     google: integrationSummary().googleAds,
-    rows: data.rows,
+    rows,
     tags,
   };
+}
+
+export async function getProductsTab() {
+  const data = await catalog();
+  const rules = await getRuleSettings();
+  let snapshot = await readProductsSnapshot();
+  if (!snapshot && data.stores[0]) snapshot = await buildProductsSnapshot(data.stores[0].id, "first_view");
+  return { visibility: data.visibility, rules, snapshot };
 }
 
 export async function getPerformance() {

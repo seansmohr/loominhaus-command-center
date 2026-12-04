@@ -10,6 +10,7 @@ export type TabKey =
   | "cogs"
   | "custom-order"
   | "admin"
+  | "products"
   | "product-check"
   | "zombies"
   | "cvr"
@@ -43,6 +44,7 @@ export const TAB_GROUPS: { label: string; items: TabItem[] }[] = [
   {
     label: "Front End",
     items: [
+      { key: "products", href: "/products", label: "Products", hint: "Compare-at, daily" },
       { key: "product-check", href: "/product-check", label: "Product Check", hint: "What to fix" },
       { key: "zombies", href: "/zombies", label: "Zombies", hint: "Live, no ads" },
       { key: "cvr", href: "/cvr", label: "CVR", hint: "Change log" },

@@ -129,6 +129,7 @@ model Order {
   cannotFulfill      Boolean       @default(false)
   cannotFulfillNote  String?
   awaitingPickup     Boolean       @default(false)
+  isTest             Boolean       @default(false)
   store              Store         @relation(fields: [storeId], references: [id], onDelete: Cascade)
   lines              OrderLine[]
   fulfillments       Fulfillment[]
