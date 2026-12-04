@@ -622,7 +622,22 @@ export async function getTracking() {
     )
     .sort((a, b) => b.occurredAt.localeCompare(a.occurredAt))
     .slice(0, 50);
-  return { visibility: data.visibility, settings: data.settings.tracking, orders, cs, archives };
+  const collectionSorts = data.stores
+    .flatMap((store) =>
+      store.changes
+        .filter((change) => change.source === "collection_sort")
+        .map((change) => ({
+          id: change.id,
+          storeName: store.name,
+          source: change.source,
+          title: change.title,
+          description: change.description,
+          occurredAt: change.occurredAt.toISOString(),
+        })),
+    )
+    .sort((a, b) => b.occurredAt.localeCompare(a.occurredAt))
+    .slice(0, 50);
+  return { visibility: data.visibility, settings: data.settings.tracking, orders, cs, archives, collectionSorts };
 }
 
 export async function getCogs() {

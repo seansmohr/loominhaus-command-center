@@ -196,3 +196,44 @@ export function shopifyConnection() {
     demoWritesMocked: isDemoMode(),
   };
 }
+
+/** Shared Admin GraphQL helper. Uses the existing app token. Never log the token. */
+export async function shopifyAdminGraphql<T>(
+  query: string,
+  variables: Record<string, unknown> = {},
+  fetchImpl: typeof fetch = fetch,
+): Promise<T> {
+  const config = shopifyConfigFromEnv();
+  if (shopifyAuthMode(config) === "unconfigured") {
+    throw new IntegrationError(
+      "Shopify is not connected. Set SHOPIFY_CLIENT_ID, SHOPIFY_CLIENT_SECRET, and SHOPIFY_SHOP_DOMAIN.",
+      "not_connected",
+    );
+  }
+  const token = await getShopifyAccessToken({
+    config,
+    cache: prismaTokenCache(),
+    fetchImpl,
+  });
+  const shop = normalizeShopDomain(config.shopDomain as string);
+  const response = await fetchImpl(`https://${shop}/admin/api/${config.apiVersion}/graphql.json`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      "X-Shopify-Access-Token": token.accessToken,
+    },
+    body: JSON.stringify({ query, variables }),
+  });
+  const json = (await response.json().catch(() => ({}))) as {
+    data?: T;
+    errors?: { message: string }[];
+  };
+  if (!response.ok || json.errors?.length) {
+    throw new IntegrationError(
+      json.errors?.map((error) => error.message).join("; ") ||
+        `Shopify Admin API failed (${response.status})`,
+      "upstream",
+    );
+  }
+  return json.data as T;
+}

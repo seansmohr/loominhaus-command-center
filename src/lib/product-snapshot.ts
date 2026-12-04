@@ -3,6 +3,7 @@ import { storeToday } from "@/lib/google-ads-core";
 import { compareAtRecommendation, type CompareAtRow } from "@/lib/product-tags";
 import { getRuleSettings, loadRuleInputs } from "@/lib/product-rules-run";
 import { runSync } from "@/lib/sync";
+import { runCollectionSort } from "@/lib/collection-sort";
 
 export const SNAPSHOT_HOUR_PT = 7;
 const KEY = "productsSnapshot";
@@ -58,6 +59,8 @@ export async function runDailySnapshot(trigger: "daily" | "manual" = "daily") {
   const stores = await prisma.store.findMany({ select: { id: true } });
   let last: ProductsSnapshot | null = null;
   for (const store of stores) last = await buildProductsSnapshot(store.id, trigger);
+  // Keep discounted products first in every collection after the daily compare-at snapshot.
+  await runCollectionSort("daily").catch((error) => console.error("Collection sort after products snapshot failed", error));
   return last;
 }
 

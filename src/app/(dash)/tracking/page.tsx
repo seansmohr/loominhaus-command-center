@@ -69,6 +69,22 @@ export default async function TrackingPage() {
       <DemoBanner visibility={data.visibility} />
       <CsRundownPanel cs={data.cs} />
       <section className="mb-4 rounded-xl bg-card p-4 ring-1 ring-foreground/10">
+        <h2 className="text-sm font-medium">Collection sort log · {data.collectionSorts.length}</h2>
+        <p className="mt-1 text-xs text-muted-foreground">Daily 7 AM PT job, plus a run after compare-at changes or newly published products. Each row is the collections touched and whether discounted items were moved to the front.</p>
+        <ul className="mt-3 space-y-2 text-sm">
+          {data.collectionSorts.map((row) => (
+            <li key={row.id} className="rounded-lg bg-background/60 px-3 py-2 ring-1 ring-border/60">
+              <div className="flex flex-wrap items-baseline justify-between gap-2">
+                <p className="font-medium">{row.title}</p>
+                <span className="text-xs text-muted-foreground">{dateTime(row.occurredAt)} PT</span>
+              </div>
+              <p className="mt-1 text-muted-foreground">{row.description}</p>
+            </li>
+          ))}
+          {data.collectionSorts.length === 0 ? <li className="text-muted-foreground">No collection sorts recorded yet.</li> : null}
+        </ul>
+      </section>
+      <section className="mb-4 rounded-xl bg-card p-4 ring-1 ring-foreground/10">
         <h2 className="text-sm font-medium">Archive log · {data.archives.length}</h2>
         <p className="mt-1 text-xs text-muted-foreground">Products archived from the Ads page (REMOVE or ZOMBIE). Each row is the product, tag, reason and time. Nothing in this list is written twice from the dashboard.</p>
         <ul className="mt-3 space-y-2 text-sm">

@@ -2,6 +2,7 @@ import { createHmac } from "crypto";
 import { prisma } from "@/lib/db";
 import { env } from "@/lib/env";
 import { safeEqual } from "@/lib/bots";
+import { scheduleCollectionSort, webhookNeedsCollectionSort } from "@/lib/collection-sort";
 
 export async function POST(request: Request) {
   const secret = env("SHOPIFY_WEBHOOK_SECRET");
@@ -13,7 +14,14 @@ export async function POST(request: Request) {
     return Response.json({ error: "Invalid signature" }, { status: 401 });
   }
   const topic = request.headers.get("x-shopify-topic") ?? "shopify";
-  const payload = JSON.parse(raw) as { title?: string; name?: string; id?: number };
+  const payload = JSON.parse(raw) as {
+    title?: string;
+    name?: string;
+    id?: number;
+    status?: string;
+    published_at?: string | null;
+    variants?: { price?: string | number | null; compare_at_price?: string | number | null }[];
+  };
   const store = await prisma.store.findFirst();
   if (store) {
     await prisma.changeLog.create({
@@ -25,6 +33,9 @@ export async function POST(request: Request) {
         occurredAt: new Date(),
       },
     });
+  }
+  if (webhookNeedsCollectionSort(topic, payload)) {
+    scheduleCollectionSort("webhook");
   }
   return Response.json({ ok: true });
 }
